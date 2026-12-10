@@ -4,7 +4,7 @@ export { Night } from './night.ts'
 
 const app = new Hono<{ Bindings: Env }>()
 
-app.get('/', (c) => c.text('Hello Hono!'))
+app.get('/', (c) => c.text('Hello World!'))
 app.get('/health', (c) => c.json({ status: 'ok' }))
 
 app.post('/decide', async (c) => {
