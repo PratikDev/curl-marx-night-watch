@@ -2,6 +2,57 @@
 
 Fraud decision service for the Night Watch problem, built with Hono and TypeScript on Cloudflare Workers.
 
+## Part A: server, validation and the night
+
+Part A is the server. It receives every event over HTTP, rejects invalid ones, and hands each valid event to the Durable Object that owns its night. That object will put the night's events back in order, keep the ledger and run the decision pipeline (in progress). Facts and rules come from Part B.
+
+| File | What it does |
+|---|---|
+| `src/index.ts` | Routes: `GET /health` and `POST /decide` |
+| `src/validate.ts` | Stateless 400 checks for every event type |
+| `src/night.ts` | `Night` Durable Object, one per `session_id`. For now it answers every event with the plain ACK |
+| `wrangler.jsonc` | Durable Object and Workers AI bindings, plus the `previews` block for branch builds |
+
+### Routes (`src/index.ts`)
+
+- `GET /health` returns `{"status":"ok"}` with HTTP 200.
+- `POST /decide` parses the body. Invalid JSON, or JSON that is not an object, gets `400 MALFORMED_JSON`. The event is then validated, and only a valid event reaches its night, so a 400 never changes any state (Problem Statement §8.4).
+- Each `session_id` maps to its own Durable Object, so nights are fully isolated and one night's events are handled in one place.
+
+### Validation (`src/validate.ts`)
+
+`validate(event)` returns the first error code, or `null` when the event is valid. Each event type has a shape listing its fields (Problem Statement §7.3 to §7.7), and the shapes are typed against the event type list, so adding a type without a shape fails the type check.
+
+- A field that is absent or `null` is `MISSING_FIELD`. Two exceptions: `memo` may be absent or `null`, and `counterparty.first_seen` must be present but may be `null`.
+- A wrong type or an impossible value is `INVALID_FIELD`: a non-integer or non-positive amount, an unknown enum value, a boolean where a number belongs, or a malformed timestamp or date.
+- Timestamps must be exactly `YYYY-MM-DDTHH:MM:SS+06:00` and a real date and time, so `2026-02-30` is rejected.
+- A `type` that is not one of the 15 event types is `UNKNOWN_TYPE`.
+- Fields the spec does not list are ignored. Rulesets are only checked to be objects, because the grader's rulesets are always well formed (Rule Language §1.1).
+
+The checks that need the night's state (`UNKNOWN_SESSION`, `UNKNOWN_ACCOUNT` and the 409s) belong in `src/night.ts`.
+
+**Assumptions.** The spec does not cover these, so we chose:
+
+- `received_at` earlier than `ts` is `INVALID_FIELD`. The spec says this never happens, so a valid event is never rejected.
+- `seq` and `ref_seq` must be 1 or more. Customer day counts, `avg_monthly_out`, account balances, `hold_capacity_per_hour` and `gap_timeout_ms` must be 0 or more.
+- A `type` that is not a string is `INVALID_FIELD`, not `UNKNOWN_TYPE`.
+
+### Deployment
+
+The service runs on Cloudflare Workers with Workers Builds. A push to `main` deploys to production; a push to any other branch creates an isolated preview with its own Durable Object storage. Branch builds need the `previews` block in `wrangler.jsonc`, which repeats the bindings because previews do not inherit them.
+
+### Type checking
+
+```
+npm run typecheck
+```
+
+This runs two configs. `tsconfig.json` checks `src/` with only the Worker types, so Node-only code such as `process` cannot slip into the Worker. `tsconfig.node.json` checks `tests/` and `scripts/` with only the Node types, so tests and scripts can be written in TypeScript. Tests must never import `src/night.ts`, which needs the Workers runtime.
+
+### Tests
+
+- `tests/validate.test.ts` checks that every Night 0 event is valid, then breaks one field per case, as the grader does, and expects the exact error code. It has 67 cases across the envelope, money fields, the customer, counterparty and session config blocks, and every event type with its own fields.
+
 ## Part B: facts, features and the rule evaluator
 
 Part B is the decision logic. Given the current event, the night's state and the compiled ruleset, it works out every fact the rules ask about, runs the rules and returns one decision. It only reads the night state and never changes it. Ordering, the ledger and storage belong to the server (Part A), which calls into these modules.
