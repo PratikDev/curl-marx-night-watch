@@ -117,7 +117,9 @@ const RX = {
   reset: /\bpassword\b|\bresets?\b/,
 
   window: /\bthe (?:last |past |previous |preceding )?(\d+) minutes\b(?! ago)/,
-  minsSince: /\bminutes?\b[^,;]*\b(ago|since)\b|\bsince\b[^,;]*\bminutes?\b|\bminutes? (have |had )?(passed|elapsed)\b|\bhow many minutes\b|\bminutes from\b/,
+  // "60 minutes ago", "since ... minutes", and "60 minutes (or less) before this one" when
+  // the number is not a window ("in the 60 minutes before this one").
+  minsSince: /\bminutes?\b[^,;]*\b(ago|since)\b|\bsince\b[^,;]*\bminutes?\b|\bminutes? (have |had )?(passed|elapsed)\b|\bhow many minutes\b|\bminutes from\b|(?<!\bthe (?:last |past |previous |preceding )?)\b\d+ minutes (?:or (?:less|more) )?(?:before|earlier|prior)\b/,
   max: /\blargest\b|\bbiggest\b|\bhighest\b|\bmaximum\b|\bmax\b/,
   sum: /\btotal(s|led|ling)?\b|\bsum\b|\badd(s|ed)? up\b|\bcombined\b|\baltogether\b/,
   distinct: /\bdifferent\b|\bdistinct\b|\bunique\b|\bseparate\b/,
@@ -131,7 +133,7 @@ const RX = {
   keyCust: /\bcustomer\b|\bthey\b|\btheir\b|\bthem\b|\bperson\b/,
 
   incNo: /\bnot counting\b|\bexcluding\b|\bthis one (does not|doesn't) count\b|\bwithout (counting )?this one\b/,
-  incYes: /\bincluding (this|the current)\b|\bthis (one|event|payment|transfer|cash-out) (also |too )?(counts|is counted|is included)\b|\bcounting this one\b|\bplus this one\b|\bthis one included\b|\b(along|together) with this one\b|\bthis one too\b/,
+  incYes: /\bincluding (this|the current)\b|\b(this|the current) (one|event|payment|transfer|cash-out) (also |too )?(counts|is counted|is included|included|counted)\b|\bcounting this one\b|\bplus this one\b|\b(along|together) with this one\b|\bwith this one (counted|included)\b|\bthis one too\b/,
 
   failed: /\bfail|\bunsuccessful\b|\bdid not (succeed|work)\b|\bdidn't (succeed|work)\b|\bwrong password\b/,
   success: /\bsucce|\bworked\b/,
@@ -399,8 +401,8 @@ export function matchSubject(phrase: string): SubjectMatch | null {
   const d = detect(t)
   if (isFeaturePhrase(t, d)) return matchFeature(d)
 
-  const b = matchBuiltinOrField(t, hasQuote)
-  if (b) return b
+  // Scores and risk levels the bank does not have: checked before the field lexicon,
+  // so "the device's risk level" does not read as the device id.
   if (UNDEFINED_THINGS.test(t)) return { undefined: `undefined.${t.match(UNDEFINED_THINGS)![0].replace(/\W+/g, '_')}` }
-  return null
+  return matchBuiltinOrField(t, hasQuote)
 }
