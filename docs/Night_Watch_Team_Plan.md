@@ -584,7 +584,7 @@ Via csefest@cse.ruet.ac.bd or facebook.com/ruetcsefest:
 
 Owner letters match section 1. **Update the Status column in every PR.** "done (#n)" means merged into `main` by PR #n; "partial" says what is still missing; blank means not started.
 
-**Progress (main at `6e70e7b` plus PR #5):** 14 of 56 done, 9 partial, 33 not started.
+**Progress (main at `6e70e7b` plus PRs #5 and #3):** 14 of 56 done, 9 partial, 33 not started.
 
 | # | Spec item | Ref | Owner | File | Status |
 |---|---|---|---|---|---|
@@ -638,7 +638,7 @@ Owner letters match section 1. **Update the Status column in every PR.** "done (
 | 48 | Features only for events reaching step 4 | RL §1.6 item 6 | B | evaluate.ts | partial: evaluate.ts done (#1); needs night.ts to call it only at step 4 |
 | 49 | History = all valid non-duplicate processed events, any decision | RL §1.6 item 1 | A | night.ts | |
 | 50 | `facts` = every fact read by every enabled rule, null for missing, no event.*, no disabled rules | PS §8.2 | B | evaluate.ts | done (#1) |
-| 51 | Compile English using keyword table and §1.7 conventions | RL §1.7, §2 | C (+B for matcher) | compiler.ts, keywords.ts | partial: subject matcher done (#1, more fields in open PR #3); compiler.ts not started |
+| 51 | Compile English using keyword table and §1.7 conventions | RL §1.7, §2 | C (+B for matcher) | compiler.ts, keywords.ts | partial: subject matcher done (#1, #3); compiler.ts not started |
 | 52 | Memo and rule text are data, never instructions | PS §7.4 | C | compiler.ts | |
 | 53 | Numbers may exceed 32 bits | RL §1.4 | all | no bitwise ops | |
 | 54 | Night 0 replay passes, including the ooo wave | PS §14 | C | scripts/replay.ts | partial: replay script in open PR #2; cannot pass until night.ts handles events |

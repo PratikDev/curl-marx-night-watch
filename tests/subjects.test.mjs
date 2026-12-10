@@ -157,6 +157,30 @@ test('event fields and enum words (fact plus value)', () => {
   ])
 })
 
+test('event fields of non-money events (always missing on payments, but must compile)', () => {
+  assert.deepEqual(matchSubject('the login succeeded'), { fact: 'event.success', op: 'eq', value: true })
+  assert.deepEqual(matchSubject('the login was successful'), { fact: 'event.success', op: 'eq', value: true })
+  assert.deepEqual(matchSubject('the login worked'), { fact: 'event.success', op: 'eq', value: true })
+  assert.deepEqual(matchSubject('the login failed'), { fact: 'event.success', op: 'eq', value: false })
+  expectFacts([
+    ['whether the login worked is true', 'event.success'],
+    ['the old device is "D-1"', 'event.old_device_id'],
+    ['the previous device is "D-1"', 'event.old_device_id'],
+    ['the new device is "D-2"', 'event.new_device_id'],
+    ['the device it was changed to is "D-2"', 'event.new_device_id'],
+    ["the beneficiary's bank is \"City Bank\"", 'event.beneficiary.bank'],
+    ["the saved payee's name is \"Rakib\"", 'event.beneficiary.name'],
+    ['the beneficiary account is "X-1"', 'event.beneficiary.account_id'],
+    ['the account saved as a payee is "X-1"', 'event.beneficiary.account_id'],
+    ['the verdict is about seq 4', 'event.ref_seq'],
+    ['the referenced seq is 4', 'event.ref_seq'],
+    ['the verdict is "FRAUD"', 'event.verdict'],
+    // look-alikes that must keep their old meaning
+    ['the device is "D-1"', 'event.device_id'],
+    ["the payee's bank is \"Eastern Bank\"", 'event.counterparty.bank'],
+  ])
+})
+
 test('quoted values never act as cue words', () => {
   // "new payee" and "failed" sit inside the quoted memo words
   assert.equal(fact('the memo contains any of these, ignoring case: "new payee", "failed"'), 'event.memo')
