@@ -442,7 +442,8 @@ Still to do:
 - [ ] **Workers AI fallback tested live.** Nobody has called `FALLBACK_MODEL` from the deployed Worker yet, so its accuracy, latency and free quota on this task are unknown.
 - [ ] Compiler wired into `night.ts` (A): SESSION_START and RULES_UPDATE call `compileRuleset` (§4.4).
 - [ ] Night 0 replay end to end. B's replay script is on `main` (`scripts/replay.mjs`, #2), but it can't pass until `night.ts` handles events.
-- [ ] README: setup, stack, architecture, AI tools (Claude as coding assistant, the Workers AI model as compiler fallback), credits, assumptions (§6.6). B's README section is on `main` (#5).
+- [x] README Part C section: compile steps, Workers AI fallback, the no-422 assumption, how the server calls it, tests, limitations, AI tools used in Part C (#6).
+- [ ] README for the whole project: Part A, plus shared setup, stack and credits (§6.6). B's section is on `main` (#5).
 - [ ] Explanation video (3 to 5 min).
 - [ ] Submission: form, live URL, commit hash of the deployed version (§9).
 
@@ -714,4 +715,4 @@ Owner letters match section 1. **Update the Status column in every PR.** "done (
 | 53 | Numbers may exceed 32 bits | RL §1.4 | all | no bitwise ops | partial: no bitwise ops in src/ at `9443cda` (grep); recheck when night.ts lands |
 | 54 | Night 0 replay passes, including the ooo wave | PS §14 | C | scripts/replay.mjs | partial: replay script done (#2); both Night 0 rulesets compile exactly (#6, tested); cannot pass until night.ts handles events |
 | 55 | Public HTTPS URL, no tunnels; up and unchanged until 14 Dec 10 PM | PS §12, RB §3.1 | A | deploy | |
-| 56 | Repo, commit hash, README with AI tools and credits, video | PS §13, RB §3.1, §4.1 | C | README.md | partial: README Part B section done (#5); C's README part and the video not started |
+| 56 | Repo, commit hash, README with AI tools and credits, video | PS §13, RB §3.1, §4.1 | C | README.md | partial: README Part B (#5) and Part C (#6) sections done; Part A section, shared setup/credits and the video not started |
