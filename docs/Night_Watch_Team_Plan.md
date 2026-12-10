@@ -2,7 +2,7 @@
 
 Repo: `PratikDev/ruet-hackathon-curl-marx` (Hono + TypeScript on Cloudflare Workers).
 Deadline: **10:00 PM BST tonight**. After that, nothing changes until **14 Dec, 10:00 PM**.
-Spec references: PS = Problem Statement, RL = Rule Language, RB = Byte City Rulebook. The full spec breakdown is in `Night_Watch_Breakdown.md` in the same folder.
+Spec references: PS = Problem Statement, RL = Rule Language, RB = Byte City Rulebook. The spec documents are in this folder; the keyword table (every fact and feature) is RL §2 in `Night_Watch_Rule_Language.md`.
 
 Labels: **[SPEC]** is stated in the documents. **[GUESS]** is our assumption where the spec is silent. Keep every guess in one obvious place so you can change it fast.
 
@@ -14,7 +14,7 @@ Labels: **[SPEC]** is stated in the documents. **[GUESS]** is our assumption whe
 - Three people, three layers:
   - **A: Server.** HTTP, validation, the DO, ordering, ledger, pipeline, deploy.
   - **B: Brain.** Facts, features, rule evaluator.
-  - **C: Compiler.** English rule text to compiled JSON via an LLM. Also tests, README, submission.
+  - **C: Compiler.** English rule text to compiled JSON with a deterministic parser; Workers AI only as a fallback for texts the parser can't resolve (section 6.1). Also tests, README, submission.
 - Everyone agrees on `src/types.ts` (section 3) in the first 15 minutes, then works in parallel.
 - **8:00 PM:** Night 0 passes end to end. **9:15 PM:** feature freeze. **9:50 PM:** submitted.
 
@@ -25,7 +25,7 @@ Labels: **[SPEC]** is stated in the documents. **[GUESS]** is our assumption whe
 | File | Owner | What it does |
 |---|---|---|
 | `src/types.ts` | all (A merges) | shared contract, section 3 |
-| `wrangler.jsonc` | A | DO binding, migration, vars |
+| `wrangler.jsonc` | A | DO binding, migration, AI binding (all done) |
 | `src/index.ts` | A | Hono routes, JSON parse, forward to DO, export `Night` |
 | `src/validate.ts` | A | all stateless 400 checks |
 | `src/night.ts` | A | Durable Object: ordering, idempotency, ledger, pipeline, persistence |
@@ -33,9 +33,9 @@ Labels: **[SPEC]** is stated in the documents. **[GUESS]** is our assumption whe
 | `src/facts.ts` | B | built-in facts and all `f.*` features |
 | `src/evaluate.ts` | B | condition evaluator, rule loop, `combine()`, facts collection |
 | `src/keywords.ts` | C | keyword table text and the set of valid fact names |
-| `src/compiler.ts` | C | LLM prompt, call, output validation, cache |
+| `src/compiler.ts` | C | deterministic parser (main path), Workers AI fallback, output validation, cache |
 | `scripts/replay.ts` | C | replays Night 0 (and our own scenarios) against a URL |
-| `tests/` | B and C | unit tests for facts, evaluator, compiler paraphrases |
+| `tests/` | B and C | unit tests for facts, evaluator, compiler paraphrases. Name files `*.test.ts`, use `node:test`, run `npm test`. Keep tested modules free of `cloudflare:workers` imports so Node can load them. |
 | `README.md` | C | setup, stack, AI tools, credits (RB §3.1, §4.1) |
 
 Git: everyone on short-lived branches or straight to `main` with small commits. Since the file split is clean, conflicts should be rare. **Commit regularly** (RB §4.1 requires it).
@@ -79,7 +79,7 @@ Why a DO: plain Workers do not share memory across requests, so balances and ord
   "ai": { "binding": "AI" }            // only for the optional free fallback (section 6.1)
 }
 ```
-Then: `npx wrangler types` (generates the `Env` type, including `env.AI`). No API keys are needed.
+**Done:** this config, the `Night` DO skeleton (`src/night.ts`) and the `/decide` route are in the repo, and `worker-configuration.d.ts` is generated and committed. After changing any binding, rerun `npx wrangler types` and commit the result. No API keys are needed. `npm run dev` with the AI binding calls the real Workers AI, which needs `npx wrangler login` and uses the shared daily quota.
 
 ### 2.2 `src/index.ts` skeleton
 
@@ -284,9 +284,13 @@ bal = balances[account_id]
 - Only **final** HOLDs use capacity. Capacity never comes back within the hour.
 
 ### 4.6 Persistence
-- After each processed event: `await this.ctx.storage.put('state', state)`. On DO construction, load it with `this.ctx.blockConcurrencyWhile(...)`.
+**Decided: store each event under its own key.** Re-writing one growing blob after every event gets slower as the night grows, and the free plan's CPU limit per request is small.
+- Keep the full `NightState` (section 3) in memory as the working copy.
+- After each processed event, write once with `this.ctx.storage.put({ ... })` (one call, several keys):
+  - `s`: the small fields: `config`, `ruleset`, `balances`, `frozen`, `holds`, `holdsUsed`, `confirmedFraud`, `nextSeq`, `givenUp`.
+  - `e:<seq>`: that event's `{ history entry, response, payload }`. Zero-pad the seq (`e:000042`), because `storage.list` sorts keys as text.
+- On DO construction, inside `this.ctx.blockConcurrencyWhile(...)`: load `s` and `storage.list({ prefix: 'e:' })`, then rebuild `history`, `responses` and `payloads`.
 - The buffer, promises and timer are in-memory only, which is fine.
-- [UNVERIFIED] There is a per-value size limit in DO storage. Small nights should fit; if not, store `history` entries under separate keys (`h:<seq>`).
 
 ---
 
@@ -344,7 +348,7 @@ Algorithm for a feature on current event `ev` at time `t`:
    - minsSince: `minsSince(t, latest.t)`, MISSING if none.
 5. Empty result: 0 for count/sum/distinct, MISSING for max/last/minsSince.
 
-The full table is in `Night_Watch_Breakdown.md` §9.6. Traps:
+The full feature table is RL §2 ("Features") in `Night_Watch_Rule_Language.md`. Traps:
 - `f.agents_90m`, `f.card_max_120m`, `f.cp_senders_30m`, `f.senders_15m`, `f.senders_to_cp_60m`, `f.out_sum_30m_inc` **include the current event**. All others exclude it.
 - `f.cash_count_60m`, `f.cust_amt_60m`, `f.devices_60m`, `f.failed_*`, `f.mins_since_{device_change,fail,login,reset,sim_swap}`, `f.last_reset_method`, `f.new_device` are keyed by **customer.id**; they are 0 or computed (not MISSING) on any money-out event because every one carries a customer.
 - `device_id` keyed features (`f.dev_*`) are MISSING on CARD_TXN, BILL_PAY, MFS_CASHOUT (no device_id). Payee keyed ones are MISSING on non-transfers.
@@ -365,15 +369,15 @@ The full table is in `Night_Watch_Breakdown.md` §9.6. Traps:
 - Rule loop: rules are pre-sorted; skip `enabled: false`; if `when` true, record it; if it matched and `stop`, break.
 - **Facts collection**: walk the `when` of **every enabled rule** (not only evaluated ones), collect leaf fact names, drop `event.*`, keep only names in the keyword table, compute each, map MISSING to `null`.
 
-### 5.5 `combine()`: the guess [GUESS, the spec is silent]
-The spec never says how multiple matched non-stop rules become one decision. Put this in one function:
+### 5.5 `combine()`: decided [GUESS, the spec is silent]
+The spec never says how multiple matched non-stop rules become one decision. **Team decision: use the function below as is.** We asked the organisers; until they answer, this is final. Keep it in this one function so an answer only changes this code.
 
 ```ts
-const SEVERITY = { APPROVE: 0, HOLD: 1, DECLINE: 2 }
+const SEVERITY: Record<Decision, number> = { APPROVE: 0, HOLD: 1, DECLINE: 2 }
 function combine(matched: CompiledRule[], rs: CompiledRuleset) {
   if (matched.length === 0)
     return { decision: rs.default.decision, reason_codes: [rs.default.reason], matched_rules: [], freeze: false }
-  const decision = matched.reduce((d, r) => SEVERITY[r.then.decision] > SEVERITY[d] ? r.then.decision : d, 'APPROVE')
+  const decision = matched.reduce<Decision>((d, r) => SEVERITY[r.then.decision] > SEVERITY[d] ? r.then.decision : d, 'APPROVE')
   const same = matched.filter(r => r.then.decision === decision)
   let reasons = [...new Set(same.map(r => r.then.reason))]
   if (reasons.length > 1) reasons = reasons.filter(x => x !== 'NONE')
@@ -385,7 +389,18 @@ function combine(matched: CompiledRule[], rs: CompiledRuleset) {
   }
 }
 ```
-Why this guess: PS step 6 says "the final decision is DECLINE and any matched DECLINE rule has freeze", which implies the final decision can differ from some matched rules. That fits "most severe wins". The reason-code part is the weakest guess. Alternatives to keep in mind: "first matched rule decides", or "reasons of all matched rules". Night 0 cannot tell these apart. If the organisers clarify on their channels, change only this function.
+The rules it applies:
+1. **No rule matched:** the ruleset's `default`, `matched_rules: []`.
+2. **Decision:** the most severe matched decision wins: DECLINE > HOLD > APPROVE.
+3. **`matched_rules`:** every matched rule, in evaluation order. This part is [SPEC] (PS §8.2).
+4. **`reason_codes`:** the reasons of the rules whose decision equals the final one, in evaluation order, without repeats. `NONE` is dropped when a real fraud reason is also there.
+5. **Freeze:** the final decision is DECLINE and some matched DECLINE rule freezes. This part is [SPEC] (PS §10.2 step 6).
+
+Why this is the safest choice:
+- PS step 6 says "the final decision is DECLINE and **any** matched DECLINE rule has freeze". Several rules can therefore match, and the final decision can differ from some of them. "Most severe wins" fits that wording. "First match decides" doesn't, because step 6 would then just say "the deciding rule".
+- The decision drives the money: balances, holds, freezes and Taka saved (12 marks). Of everything here, it rests on the strongest textual evidence.
+- `reason_codes` is the weakest part, but a wrong guess there costs only that one check per event. It doesn't change balances, so later answers in the night aren't affected.
+- Night 0 can't tell the options apart, because only one rule ever matches there.
 
 Also note: the default can be HOLD or DECLINE. A default HOLD goes through capacity like any HOLD. A default DECLINE never freezes (no matched rule).
 
@@ -410,7 +425,7 @@ Why parser first:
 - Some large models now need the paid plan (since 28 Jul 2026), but several stay free, for example `@cf/zai-org/glm-4.7-flash`, `@cf/google/gemma-4-26b-a4b-it`, `@cf/nvidia/nemotron-3-120b-a12b` ([Cloudflare changelog](https://developers.cloudflare.com/changelog/post/2026-07-28-models-require-workers-paid/)). I have not tested their quality on this task; whoever wires the fallback should try one on the Night 0 texts early.
 - Workers AI supports a JSON mode / JSON schema response format ([docs](https://developers.cloudflare.com/workers-ai/json-mode/)); check that the model you pick supports it.
 
-Fallback config in `wrangler.jsonc`: add `"ai": { "binding": "AI" }` and call `env.AI.run(model, { messages, response_format: { type: "json_schema", json_schema } })`. Section 2.1 already shows this; nothing paid is needed. Cache results by text, use the fallback only when the parser gives up, and if both fail, return 422.
+Fallback config: the `AI` binding is already in `wrangler.jsonc` (section 2.1). Call `env.AI.run(model, { messages, response_format: { type: "json_schema", json_schema } })`; nothing paid is needed. Cache results by text, use the fallback only when the parser gives up, and if both fail, return 422.
 
 **Staffing change:** the parser is now the hardest part. **C builds the parser skeleton (outcome, grouping, comparators, values). B, once features are done (target 7:30), builds the feature descriptor table and the subject matcher (section 6.3), because B knows the features best.**
 
@@ -470,7 +485,7 @@ RL §1.7 promises each subject has "enough detail that exactly one keyword of th
 | filter | "of 10000 or more", "of 100 or less", "to new payees / payees never paid before" | amount ≥ / ≤, first_seen null |
 | field (distinct / last) | "agents", "senders / accounts sending", "people / customers", "devices", "memo", "reset method", "new device" | agent_id, account_id, customer.id, device_id, memo, method, new_device_id |
 
-Write all 40-odd feature rows (from RL §2, also in `Night_Watch_Breakdown.md` §9.6) as data with these attributes. Then:
+Write all 40-odd feature rows (RL §2 "Features" in `Night_Watch_Rule_Language.md`) as data with these attributes. Then:
 - Exactly one row matches → use it.
 - No row matches but the phrase clearly describes a feature (for example a window not in the table, like failed logins in 40 minutes) → emit an **undefined** fact name (e.g. `undefined.failed_logins_40m`). It reads as MISSING. That is the spec's intended behaviour (RL §1.6 item 5), not an error.
 - Ambiguous (more than one row) or unrecognisable → send the rule to the LLM fallback, and if that fails, 422.
@@ -508,7 +523,7 @@ Setup and run (`npm i`, `npm run dev`, `npm run deploy`), tech stack, architectu
 
 | Time | A | B | C |
 |---|---|---|---|
-| 6:20 to 6:35 | types.ts together. Then DO skeleton + wrangler config, **deploy hello-world with DO now** | `time.ts`, start `facts.ts` | `keywords.ts`, prompt draft, get an API key working from a Worker |
+| 6:20 to 6:35 | types.ts together. DO skeleton + wrangler config are done; **push and confirm the deployed DO answers** | `time.ts`, start `facts.ts` | `keywords.ts`, parser skeleton (outcome regexes first); try one free Workers AI model on the Night 0 texts |
 | 6:35 to 8:00 | validate.ts, ordering, ledger, pipeline with a stub evaluator | all features + evaluator + unit tests; from 7:30, feature descriptor table + subject matcher | parser: comparators, values, field lexicon; Night 0 texts compile exactly; replay script |
 | **8:00 checkpoint** | **wire everything; Night 0 replay passes locally and on the deployed URL** | | |
 | 8:00 to 9:15 | edge scenarios (dup, stale, mismatch, freeze, capacity, verdicts, INTERNAL, burst) | missing-value and window-boundary tests; help C if compiler is weak | paraphrase tests, latency, README |
@@ -539,6 +554,7 @@ If the compiler is not reliable by 8:00, move B onto it. It touches the most mar
 - [ ] Explanation video (tie-break only, keep it short).
 - [ ] Submitted through the form shared with the problem statement. Submitting earlier can help in a tie under the rulebook.
 - [ ] **After submitting: no commits, no deploys, no config changes until 14 Dec, 10:00 PM.** Changing the deployment after the deadline sets the score to zero (RB §3.1).
+- [ ] **No pushes to `main` after 10:00 PM.** Workers Builds deploys every push to `main` automatically, so a push is a redeploy.
 - [ ] Every member can explain the code (RB §4.1; organisers may call for a walkthrough).
 
 ---
@@ -546,7 +562,7 @@ If the compiler is not reliable by 8:00, move B onto it. It touches the most mar
 ## 10. Open questions worth asking the organisers
 
 Via csefest@cse.ruet.ac.bd or facebook.com/ruetcsefest:
-1. When several non-stop rules match with different decisions, which decision wins and what goes in reason_codes?
+1. When several non-stop rules match with different decisions, which decision wins and what goes in reason_codes? (Asked. Until an answer comes, we use section 5.5.)
 2. Does a duplicate delivery count as the "same payload" if only `received_at` differs?
 
 ---
@@ -566,63 +582,65 @@ Via csefest@cse.ruet.ac.bd or facebook.com/ruetcsefest:
 
 ## 12. Traceability checklist (spec item to owner and file)
 
-Tick these off as they're done. Owner letters match section 1.
+Owner letters match section 1. **Update the Status column in every PR.** "done (#n)" means merged into `main` by PR #n; "partial" says what is still missing; blank means not started.
 
-| # | Spec item | Ref | Owner | File |
-|---|---|---|---|---|
-| 1 | `GET /health` returns 200 `{"status":"ok"}` | PS §5 | A | index.ts |
-| 2 | `POST /decide` for every type | PS §5 | A | index.ts |
-| 3 | 400 MALFORMED_JSON (bad JSON or not an object) | PS §8.4 | A | index.ts |
-| 4 | 400 MISSING_FIELD (absent or null; memo and first_seen exceptions) | PS §7.3, §7.6, §8.4 | A | validate.ts |
-| 5 | 400 INVALID_FIELD (types, enums, amount > 0 integer, timestamp format) | PS §7.2, §7.4, §8.4 | A | validate.ts |
-| 6 | 400 UNKNOWN_TYPE | PS §8.4 | A | validate.ts |
-| 7 | 400 UNKNOWN_SESSION | PS §8.4 | A | night.ts |
-| 8 | 400 UNKNOWN_ACCOUNT (account_id; INTERNAL counterparty) | PS §8.4 | A | night.ts |
-| 9 | 400 changes no state and does not take the seq's turn | PS §8.4 | A | night.ts |
-| 10 | 409 PAYLOAD_MISMATCH | PS §8.4 | A | night.ts |
-| 11 | 409 STALE_SEQ | PS §8.4 | A | night.ts |
-| 12 | 422 COMPILATION_FAILED takes its turn; duplicates repeat it | RL §1.8 | A + C | night.ts, compiler.ts |
-| 13 | Failed SESSION_START: default-only ruleset; failed RULES_UPDATE: keep previous | RL §1.8 | A | night.ts |
-| 14 | Duplicate returns the first response exactly, even after rule changes | PS §6 | A | night.ts |
-| 15 | Reorder buffer, process in seq order | PS §6 | A | night.ts |
-| 16 | Gap timeout from `config.gap_timeout_ms`, give up missing seq | PS §6.2, §7.7 | A | night.ts |
-| 17 | Answer every request within 8 s, including buffered ones | PS §6.2, §12 | A + C | night.ts, compiler.ts |
-| 18 | Nights isolated, several in parallel | PS §6 | A | night.ts (one DO each) |
-| 19 | Serial processing inside a night (no interleaving during awaits) | PS §3 "money is real" | A | night.ts |
-| 20 | Plain ACK body for all non-money events | PS §8.2 | A | night.ts |
-| 21 | Money in: credit, APPROVE ["NONE"], even if frozen | PS §10.1, §10.2 step 1 | A | night.ts |
-| 22 | Step 2 ACCOUNT_FROZEN | PS §10.2 | A | night.ts |
-| 23 | Step 3 INSUFFICIENT_FUNDS (strictly lower) | PS §10.2 | A | night.ts |
-| 24 | Step 4 rule engine | PS §10.2, RL §1 | B | evaluate.ts |
-| 25 | Step 5 hold capacity per Dhaka hour of ts; final HOLDs only; never comes back | PS §10.2, §10.3 | A | night.ts |
-| 26 | Step 6 FREEZE action and freeze for the rest of the night | PS §10.2, §10.5 | A + B | night.ts, evaluate.ts |
-| 27 | Step 7 apply money, balance_after, store | PS §10.2 | A | night.ts |
-| 28 | APPROVE debits, HOLD reserves, DECLINE nothing | PS §10.1 | A | night.ts |
-| 29 | INTERNAL: credit receiver on approve, or on LEGIT for a hold | PS §10.1, §10.4 | A | night.ts |
-| 30 | Verdicts: FRAUD releases, LEGIT captures, every other case no effect | PS §10.4 | A | night.ts |
-| 31 | FRAUD on a TRANSFER marks the payee confirmed fraud | PS §10.4 | A | night.ts |
-| 32 | `explanation` on every money event | PS §8.2 | A | night.ts |
-| 33 | Enum values exact, upper case | PS §8.2 | all | all |
-| 34 | Ruleset in force = SESSION_START or latest RULES_UPDATE before the event | RL §1 | A | night.ts |
-| 35 | Priority ascending, tie by id; skip disabled; stop semantics | RL §1.2 | B (sort in C) | evaluate.ts, compiler.ts |
-| 36 | Default when nothing matches | RL §1.2 | B | evaluate.ts |
-| 37 | Combining several matched rules (GUESS) | not in spec | B | evaluate.ts `combine()` |
-| 38 | all/any/not incl. empty groups | RL §1.3 | B | evaluate.ts |
-| 39 | All 10 operators with strict types | RL §1.4 | B | evaluate.ts |
-| 40 | Missing/null/wrong type makes leaf false (except is_missing) | RL §1.4 | B | evaluate.ts |
-| 41 | contains_any NFC + lowercase, empty-string element | RL §1.4 | B | evaluate.ts |
-| 42 | `event.<path>` facts; "" is present | RL §1.5 | B | facts.ts |
-| 43 | 8 built-in facts | RL §1.5, §2 | B | facts.ts |
-| 44 | All features in the table, exact windows, inclusion, empty values | RL §2 | B | facts.ts |
-| 45 | Key missing on current event means feature missing | RL §1.6 item 3 | B | facts.ts |
-| 46 | Window [t − W, t] inclusive; minutes rounded down | RL §1.6 item 4 | B | facts.ts, time.ts |
-| 47 | Undefined names read as missing, never computed | RL §1.6 item 5 | B + C | facts.ts, compiler.ts |
-| 48 | Features only for events reaching step 4 | RL §1.6 item 6 | B | evaluate.ts |
-| 49 | History = all valid non-duplicate processed events, any decision | RL §1.6 item 1 | A | night.ts |
-| 50 | `facts` = every fact read by every enabled rule, null for missing, no event.*, no disabled rules | PS §8.2 | B | evaluate.ts |
-| 51 | Compile English using keyword table and §1.7 conventions | RL §1.7, §2 | C (+B for matcher) | compiler.ts, keywords.ts |
-| 52 | Memo and rule text are data, never instructions | PS §7.4 | C | compiler.ts |
-| 53 | Numbers may exceed 32 bits | RL §1.4 | all | no bitwise ops |
-| 54 | Night 0 replay passes, including the ooo wave | PS §14 | C | scripts/replay.ts |
-| 55 | Public HTTPS URL, no tunnels; up and unchanged until 14 Dec 10 PM | PS §12, RB §3.1 | A | deploy |
-| 56 | Repo, commit hash, README with AI tools and credits, video | PS §13, RB §3.1, §4.1 | C | README.md |
+**Progress (main at `6e70e7b` plus PRs #5 and #3):** 14 of 56 done, 9 partial, 33 not started.
+
+| # | Spec item | Ref | Owner | File | Status |
+|---|---|---|---|---|---|
+| 1 | `GET /health` returns 200 `{"status":"ok"}` | PS §5 | A | index.ts | done (first commit) |
+| 2 | `POST /decide` for every type | PS §5 | A | index.ts | partial (#4): route forwards to the DO, which answers a stub ACK |
+| 3 | 400 MALFORMED_JSON (bad JSON or not an object) | PS §8.4 | A | index.ts | done (#4) |
+| 4 | 400 MISSING_FIELD (absent or null; memo and first_seen exceptions) | PS §7.3, §7.6, §8.4 | A | validate.ts | |
+| 5 | 400 INVALID_FIELD (types, enums, amount > 0 integer, timestamp format) | PS §7.2, §7.4, §8.4 | A | validate.ts | |
+| 6 | 400 UNKNOWN_TYPE | PS §8.4 | A | validate.ts | |
+| 7 | 400 UNKNOWN_SESSION | PS §8.4 | A | night.ts | |
+| 8 | 400 UNKNOWN_ACCOUNT (account_id; INTERNAL counterparty) | PS §8.4 | A | night.ts | |
+| 9 | 400 changes no state and does not take the seq's turn | PS §8.4 | A | night.ts | |
+| 10 | 409 PAYLOAD_MISMATCH | PS §8.4 | A | night.ts | |
+| 11 | 409 STALE_SEQ | PS §8.4 | A | night.ts | |
+| 12 | 422 COMPILATION_FAILED takes its turn; duplicates repeat it | RL §1.8 | A + C | night.ts, compiler.ts | |
+| 13 | Failed SESSION_START: default-only ruleset; failed RULES_UPDATE: keep previous | RL §1.8 | A | night.ts | |
+| 14 | Duplicate returns the first response exactly, even after rule changes | PS §6 | A | night.ts | |
+| 15 | Reorder buffer, process in seq order | PS §6 | A | night.ts | |
+| 16 | Gap timeout from `config.gap_timeout_ms`, give up missing seq | PS §6.2, §7.7 | A | night.ts | |
+| 17 | Answer every request within 8 s, including buffered ones | PS §6.2, §12 | A + C | night.ts, compiler.ts | |
+| 18 | Nights isolated, several in parallel | PS §6 | A | night.ts (one DO each) | |
+| 19 | Serial processing inside a night (no interleaving during awaits) | PS §3 "money is real" | A | night.ts | |
+| 20 | Plain ACK body for all non-money events | PS §8.2 | A | night.ts | |
+| 21 | Money in: credit, APPROVE ["NONE"], even if frozen | PS §10.1, §10.2 step 1 | A | night.ts | |
+| 22 | Step 2 ACCOUNT_FROZEN | PS §10.2 | A | night.ts | |
+| 23 | Step 3 INSUFFICIENT_FUNDS (strictly lower) | PS §10.2 | A | night.ts | |
+| 24 | Step 4 rule engine | PS §10.2, RL §1 | B | evaluate.ts | partial: `evaluate()` done (#1), not yet called from night.ts |
+| 25 | Step 5 hold capacity per Dhaka hour of ts; final HOLDs only; never comes back | PS §10.2, §10.3 | A | night.ts | |
+| 26 | Step 6 FREEZE action and freeze for the rest of the night | PS §10.2, §10.5 | A + B | night.ts, evaluate.ts | partial: `freeze` from `combine()` done (#1); FREEZE action and frozen state not started |
+| 27 | Step 7 apply money, balance_after, store | PS §10.2 | A | night.ts | |
+| 28 | APPROVE debits, HOLD reserves, DECLINE nothing | PS §10.1 | A | night.ts | |
+| 29 | INTERNAL: credit receiver on approve, or on LEGIT for a hold | PS §10.1, §10.4 | A | night.ts | |
+| 30 | Verdicts: FRAUD releases, LEGIT captures, every other case no effect | PS §10.4 | A | night.ts | |
+| 31 | FRAUD on a TRANSFER marks the payee confirmed fraud | PS §10.4 | A | night.ts | |
+| 32 | `explanation` on every money event | PS §8.2 | A | night.ts | |
+| 33 | Enum values exact, upper case | PS §8.2 | all | all | |
+| 34 | Ruleset in force = SESSION_START or latest RULES_UPDATE before the event | RL §1 | A | night.ts | |
+| 35 | Priority ascending, tie by id; skip disabled; stop semantics | RL §1.2 | B (sort in C) | evaluate.ts, compiler.ts | partial: evaluate.ts done (#1); compiler sort not started |
+| 36 | Default when nothing matches | RL §1.2 | B | evaluate.ts | done (#1) |
+| 37 | Combining several matched rules (decided guess, section 5.5) | not in spec | B | evaluate.ts `combine()` | done (#1) |
+| 38 | all/any/not incl. empty groups | RL §1.3 | B | evaluate.ts | done (#1) |
+| 39 | All 10 operators with strict types | RL §1.4 | B | evaluate.ts | done (#1) |
+| 40 | Missing/null/wrong type makes leaf false (except is_missing) | RL §1.4 | B | evaluate.ts | done (#1) |
+| 41 | contains_any NFC + lowercase, empty-string element | RL §1.4 | B | evaluate.ts | done (#1) |
+| 42 | `event.<path>` facts; "" is present | RL §1.5 | B | facts.ts | done (#1) |
+| 43 | 8 built-in facts | RL §1.5, §2 | B | facts.ts | done (#1) |
+| 44 | All features in the table, exact windows, inclusion, empty values | RL §2 | B | facts.ts | done (#1) |
+| 45 | Key missing on current event means feature missing | RL §1.6 item 3 | B | facts.ts | done (#1) |
+| 46 | Window [t − W, t] inclusive; minutes rounded down | RL §1.6 item 4 | B | facts.ts, time.ts | done (#1) |
+| 47 | Undefined names read as missing, never computed | RL §1.6 item 5 | B + C | facts.ts, compiler.ts | partial: facts.ts and subject matcher done (#1); compiler.ts not started |
+| 48 | Features only for events reaching step 4 | RL §1.6 item 6 | B | evaluate.ts | partial: evaluate.ts done (#1); needs night.ts to call it only at step 4 |
+| 49 | History = all valid non-duplicate processed events, any decision | RL §1.6 item 1 | A | night.ts | |
+| 50 | `facts` = every fact read by every enabled rule, null for missing, no event.*, no disabled rules | PS §8.2 | B | evaluate.ts | done (#1) |
+| 51 | Compile English using keyword table and §1.7 conventions | RL §1.7, §2 | C (+B for matcher) | compiler.ts, keywords.ts | partial: subject matcher done (#1, #3); compiler.ts not started |
+| 52 | Memo and rule text are data, never instructions | PS §7.4 | C | compiler.ts | |
+| 53 | Numbers may exceed 32 bits | RL §1.4 | all | no bitwise ops | |
+| 54 | Night 0 replay passes, including the ooo wave | PS §14 | C | scripts/replay.ts | partial: replay script in open PR #2; cannot pass until night.ts handles events |
+| 55 | Public HTTPS URL, no tunnels; up and unchanged until 14 Dec 10 PM | PS §12, RB §3.1 | A | deploy | |
+| 56 | Repo, commit hash, README with AI tools and credits, video | PS §13, RB §3.1, §4.1 | C | README.md | partial: README Part B section (PR #5); rest not started |
