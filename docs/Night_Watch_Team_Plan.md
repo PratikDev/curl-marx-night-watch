@@ -36,7 +36,7 @@ Labels: **[SPEC]** is stated in the documents. **[GUESS]** is our assumption whe
 | `src/evaluate.ts` | B | condition evaluator, rule loop, `combine()`, facts collection |
 | `src/keywords.ts` | C | keyword table text and the set of valid fact names |
 | `src/compiler.ts` | C | deterministic parser (main path), Workers AI fallback, output validation, cache |
-| `scripts/replay.ts` | C | replays Night 0 (and our own scenarios) against a URL |
+| `scripts/replay.mjs` | not C; B wrote it (#2) | replays Night 0 (and our own scenarios) against a URL |
 | `tests/` | B and C | unit tests for facts, evaluator, compiler paraphrases. Name files `*.test.ts`, use `node:test`, run `npm test`. Keep tested modules free of `cloudflare:workers` imports so Node can load them. |
 | `README.md` | C | setup, stack, AI tools, credits (RB §3.1, §4.1) |
 
@@ -432,10 +432,10 @@ Also note: the default can be HOLD or DECLINE. A default HOLD goes through capac
 
 ## 6. Person C: compiler, tests, README, submission
 
-### 6.0 Status (C, updated 2026-12-10 for PR #6)
+### 6.0 Status (C, updated 2026-12-10 after #9)
 
-Checked at `9443cda` (branch `compiler-part-c` with `main` at `8535f13` merged in, so after B's PRs #2, #3 and #5; the commit that adds this section changes only this file):
-- `npm test`: **161/161 pass**. That is the node:test count; `tests/compiler.test.ts` and `tests/hard.test.ts` each count as one test and hold 35 compiler cases each, plus the extra checks below.
+Checked on `compiler-part-c` at `f4fd007` (`main` after #9) plus the change that updates this section:
+- `npm test`: **245/245 pass**. That is the node:test count; `tests/compiler.test.ts` and `tests/hard.test.ts` each count as one test and hold 35 compiler cases each, plus the extra checks below.
 - `npm run typecheck`: **passes** for both `tsconfig.json` and `tsconfig.node.json`.
 
 Done:
@@ -452,13 +452,19 @@ Done:
 - [x] Tests: both Night 0 rulesets compile exactly to RL §1.7's answers. 70 paraphrase cases in `tests/compiler.test.ts` and `tests/hard.test.ts`. `hard.test.ts` also checks rule order, that a broken rule never matches, same-id reuse on RULES_UPDATE (priority taken from the new JSON), and that the reused rule is a copy.
 - [x] Manual cross-check, not part of `npm test`: C's compiler on B's 114 phrases from `tests/paraphrases.test.mjs` gives 111 matches. The 3 misses are "1 o'clock or later" (not a desk wording) and two `out_new_sum_90m` phrases that only failed because the check script gave them no comparison.
 - [x] Bug fixed along the way: "the event is an MFS cash-out and the amount is at least 5000" used to compile to a single leaf `event.type gte 5000`; it is now two leaves.
+- [x] Rules of a ruleset compile in parallel, so rules waiting on the AI fallback wait together and compiling adds at most one 3.5 s wait to a request (RL §1.8 counts it toward the 8 s). `tests/hard.test.ts` checks it with a fake AI: 3 calls in flight at once.
+- [x] `[GUESS]` tags in `src/compiler.ts` (AGENTS.md): the no-422 fallback (header and the per-rule `catch`) and the home-city reading.
+- [x] The AI timeout timer is cleared once the AI answers, so no 3.5 s timer outlives its call. `tests/hard.test.ts` also checks that AI answers arriving out of order keep the rule order and give each rule its own answer (the same text compiled twice at once included), that an AI that never answers is cut off at 3.5 s, and that no timer is left running.
 
 Still to do:
 - [ ] **Workers AI fallback tested live.** Nobody has called `FALLBACK_MODEL` from the deployed Worker yet, so its accuracy, latency and free quota on this task are unknown.
-- [ ] Compiler wired into `night.ts` (A): SESSION_START and RULES_UPDATE call `compileRuleset` (§4.4).
-- [ ] Night 0 replay end to end. B's replay script is on `main` (`scripts/replay.mjs`, #2), but it can't pass until `night.ts` handles events.
-- [x] README Part C section: compile steps, Workers AI fallback, the no-422 assumption, how the server calls it, tests, limitations, AI tools used in Part C (#6).
-- [ ] README for the whole project: Part A, plus shared setup, stack and credits (§6.6). B's section is on `main` (#5).
+- [x] Compiler wired into the night (A, #8): `src/pipeline.ts` calls `compileRuleset`, passes the live ruleset on RULES_UPDATE, and answers 422 only on a `CompileError`.
+- [x] Night 0 replay end to end: no longer C's task (2026-12-10). B wrote the script (#2); A reports 40/40 checks with #8 (§12 row 54).
+- [x] README Part C section: compile steps, Workers AI fallback, the no-422 assumption, how the server calls it, tests, limitations (#6).
+- [x] README shared sections: setup, tech stack and architecture, credits (§6.6). Part A's section is on `main` (#7), B's (#5).
+- [ ] AI usage disclosure in the README (RB §3.1 asks for "AI tools used"): the team agrees on it together before submission.
+- [ ] Split `src/compiler.ts` (over 860 lines) into `src/compiler/` with an `index.ts`, data tables apart (AGENTS.md file-size rule). Agree with A first: `src/pipeline.ts` imports `./compiler.ts`.
+- [ ] Remove `@ts-nocheck` and `any` from `tests/compiler.test.ts` and `tests/hard.test.ts` (AGENTS.md: no untyped escape hatches).
 - [ ] Explanation video (3 to 5 min).
 - [ ] Submission: form, live URL, commit hash of the deployed version (§9).
 
@@ -468,7 +474,7 @@ Known parser limits. Each one makes a rule wrong or turns a fact into `undefined
 3. "made away from their home city" compiles to `txn.geo_is_home eq false`. That's a guess; "it is not the case that …" compiles correctly to `not(eq true)`.
 4. Unusual subject wording falls into `undefined.*` unless the AI fallback names it.
 5. A reused rule (§10.1) keeps its old outcome as well, even when the new text's outcome words could be read.
-6. **8-second risk.** Rules compile one after another, and each AI call may take up to 3.5 s, so a ruleset with three or more rules that all need the AI could go past 8 s. Unchanged texts are cached, and without an `AI` binding there is no wait at all. Fix: compile the rules in parallel (a small change, not made yet).
+6. **Fixed: 8-second risk.** Rules now compile in parallel, so rules that need the AI wait together and compiling adds at most one 3.5 s wait. Unchanged texts are cached, and without an `AI` binding there is no wait at all.
 
 ### 6.1 Decision: rule parser first, free LLM only as a fallback
 
@@ -564,7 +570,8 @@ Keep it short to save Neurons: the grammar, the operator phrase table above, a *
 ### 6.4 Paraphrase test set (write 15 to 20 by 8:30)
 Write each rule two or three ways, outcome first and last, with nested groups, `not`, lists of one element, empty lists, typed values ("the number 1"), quoted Bangla memo words, every boundary phrase, and every reason. Compare compiled JSON to the expected JSON you write by hand. This is the only way to catch mistranslations before the grader does.
 
-### 6.5 `scripts/replay.ts`
+### 6.5 `scripts/replay.mjs`
+No longer C's task (2026-12-10). B wrote it (#2), and A reports it passes Night 0 (§12 row 54). The notes below are the original plan.
 - Reads `Night_Watch_Night_0.json` (copy it to `tests/fixtures/`).
 - Sends deliveries in the real order: normal ones in sequence; for a wave of kind `ooo`, send the seqs in `waves[].order` concurrently with a few ms stagger (the file lists them in seq order, but the wave says the grader sent 4 before 3).
 - Uses a fresh `session_id` each run (append a random suffix) so reruns do not hit duplicates.
@@ -691,7 +698,7 @@ Owner letters match section 1. **Update the Status column in every PR.** "done (
 | 14 | Duplicate returns the first response exactly, even after rule changes | PS §6 | A | night.ts | done (#8): responses stored by seq, also after a DO reload (tested with a restart) |
 | 15 | Reorder buffer, process in seq order | PS §6 | A | night.ts | done (#8) |
 | 16 | Gap timeout from `config.gap_timeout_ms`, give up missing seq | PS §6.2, §7.7 | A | night.ts | done (#8) |
-| 17 | Answer every request within 8 s, including buffered ones | PS §6.2, §12 | A + C | night.ts, compiler.ts | partial: processing is fast (Night 0 slowest 50 ms locally, #8); AI fallback calls time out at 3.5 s, but rules compile one after another (§6.0) |
+| 17 | Answer every request within 8 s, including buffered ones | PS §6.2, §12 | A + C | night.ts, compiler.ts | partial: processing is fast (Night 0 slowest 50 ms locally, #8); AI fallback calls time out at 3.5 s and rules compile in parallel, so compiling adds at most one wait (#10); live Workers AI latency not measured |
 | 18 | Nights isolated, several in parallel | PS §6 | A | night.ts (one DO each) | done (#8): one DO per session_id; 10 Night 0 replays in parallel pass 40/40 each against the live URL (slowest 765 ms) |
 | 19 | Serial processing inside a night (no interleaving during awaits) | PS §3 "money is real" | A | night.ts | done (#8): one event at a time, even across awaits |
 | 20 | Plain ACK body for all non-money events | PS §8.2 | A | night.ts | done (#8) |
@@ -728,6 +735,6 @@ Owner letters match section 1. **Update the Status column in every PR.** "done (
 | 51 | Compile English using keyword table and §1.7 conventions | RL §1.7, §2 | C (+B for matcher) | compiler.ts, keywords.ts | done (#6): compiler.ts and keywords.ts, with B's subject matcher (#1, #3) as second opinion; known gaps in §6.0; AI fallback not tested live |
 | 52 | Memo and rule text are data, never instructions | PS §7.4 | C | compiler.ts | done (#6): the parser is deterministic; the AI fallback sees one subject phrase, is told it is data, and only a table keyword is accepted |
 | 53 | Numbers may exceed 32 bits | RL §1.4 | all | no bitwise ops | done: no bitwise ops on numbers in src/ (grep, #8) |
-| 54 | Night 0 replay passes, including the ooo wave | PS §14 | C | scripts/replay.mjs | done (#2, #6, #8): `npm run replay` passes 40/40 checks against `wrangler dev` |
+| 54 | Night 0 replay passes, including the ooo wave | PS §14 | not C (B wrote it) | scripts/replay.mjs | done (#2, #6, #8): `npm run replay` passes 40/40 checks against `wrangler dev` |
 | 55 | Public HTTPS URL, no tunnels; up and unchanged until 14 Dec 10 PM | PS §12, RB §3.1 | A | deploy | partial (#8): live at https://ruet-hackathon-curl-marx.pratikdevofficial1.workers.dev, `npm run replay` passes 40/40 there; "unchanged until 14 Dec 10 PM" holds only if nothing is pushed to `main` after the deadline |
-| 56 | Repo, commit hash, README with AI tools and credits, video | PS §13, RB §3.1, §4.1 | C | README.md | partial: README Part A (#7, #9, branch `part-a/readme-night`), Part B (#5) and Part C (#6) sections done; shared setup, AI tools for A and B, credits and the video not started |
+| 56 | Repo, commit hash, README with AI tools and credits, video | PS §13, RB §3.1, §4.1 | C | README.md | partial: README Parts A (#7, #9, #11), B (#5) and C (#6), plus shared setup, stack and credits (#10); AI usage disclosure to be agreed by the team before submission; video not started |

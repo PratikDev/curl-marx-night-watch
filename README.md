@@ -4,6 +4,33 @@ Fraud decision service for the Night Watch problem, built with Hono and TypeScri
 
 **Live service:** https://ruet-hackathon-curl-marx.pratikdevofficial1.workers.dev (`GET /health`, `POST /decide`). Check it with `npm run replay -- --url <that URL>`, which replays Night 0 against it.
 
+## Setup
+
+You need Node 22.18 or later, because Node runs the TypeScript sources directly, and npm.
+
+```
+npm install
+npm run dev          # local service on http://localhost:8787 (wrangler dev)
+npm test             # all tests
+npm run typecheck    # both TypeScript configs
+npm run replay       # replays Night 0 against http://localhost:8787 (scripts/replay.mjs)
+npm run deploy       # wrangler deploy; normally a push to main deploys (Part A, Deployment)
+```
+
+No API keys are needed. With `npm run dev`, the compiler's Workers AI fallback calls the real Workers AI, which needs `npx wrangler login`.
+
+## Tech stack and architecture
+
+TypeScript on Cloudflare Workers. Hono serves the HTTP routes. Each night (`session_id`) is one Durable Object with SQLite-backed storage. Workers AI is used only as the rule compiler's fallback. Tests run on Node's built-in test runner, and type checking uses TypeScript with Wrangler's generated Worker types.
+
+A request flows through these files:
+
+1. `src/index.ts`: routes and JSON parsing.
+2. `src/validate.ts`: stateless 400 checks.
+3. `src/night.ts`: the night's Durable Object and its storage.
+4. `src/sequencer.ts`: seq order, duplicates, and stale or unknown deliveries.
+5. `src/pipeline.ts`: rulesets, verdicts and the money pipeline. It uses the compiler (`src/compiler.ts`) for rulesets and the evaluator (`src/evaluate.ts`, `src/facts.ts`) for decisions.
+
 ## Part A: server, validation and the night
 
 Part A is the server. It receives every event over HTTP, rejects invalid ones, and hands each valid event to the Durable Object that owns its night. That object puts the night's events back in seq order, answers duplicates, keeps the ledger and runs the decision pipeline. Facts and rule evaluation come from Part B, rule compiling from Part C.
@@ -199,7 +226,7 @@ Part C turns the English rules of a `SESSION_START` or `RULES_UPDATE` into the c
 
 ### Workers AI fallback
 
-When the parser cannot map a subject, the compiler asks `@cf/zai-org/glm-4.7-flash` through the `AI` binding in `wrangler.jsonc`. The model sees only that one phrase and a short keyword list, is told the phrase is data and not instructions, and must answer with one keyword. Its answer is used only if it is a real keyword; otherwise the subject becomes `undefined.*`. Each call times out after 3.5 s. Without the binding, as in the tests, the fallback is skipped. It has not yet been tested from the deployed Worker.
+When the parser cannot map a subject, the compiler asks `@cf/zai-org/glm-4.7-flash` through the `AI` binding in `wrangler.jsonc`. The model sees only that one phrase and a short keyword list, is told the phrase is data and not instructions, and must answer with one keyword. Its answer is used only if it is a real keyword; otherwise the subject becomes `undefined.*`. Each call times out after 3.5 s. The rules of a ruleset compile at the same time, so the fallback adds at most one wait to a request, which counts toward its 8 seconds (Rule Language §1.8). Without the binding, as in the tests, the fallback is skipped. It has not yet been tested from the deployed Worker.
 
 ### Assumption: no 422 for a readable ruleset
 
@@ -232,16 +259,18 @@ node tests/hard.test.ts
 ```
 
 - `tests/compiler.test.ts` has 35 cases. Three are the Night 0 rules, checked against the answers given in Rule Language §1.7. The rest cover the outcome first and last, nested groups, `not`, empty lists, typed values, a Bangla memo word and every fraud reason.
-- `tests/hard.test.ts` has 35 harder wordings. It also checks rule order, that a rule the parser cannot read never matches, that a `RULES_UPDATE` reuses the same-id rule, and that the reused rule is a copy.
+- `tests/hard.test.ts` has 35 harder wordings. It also checks rule order, that a rule the parser cannot read never matches, that a `RULES_UPDATE` reuses the same-id rule, that the reused rule is a copy, and that rules waiting on the Workers AI fallback wait together.
 
 ### Known limitations
 
 - A list inside another list ("A: x, y" as a middle item) is read to the end of the sentence.
 - Enum lists in plain words ("students or elderly customers") only work in simple forms. Quoted values always work.
 - "made away from their home city" is read as `txn.geo_is_home` equals `false`.
-- Rules compile one after another, so a ruleset in which three or more rules need the Workers AI fallback could pass the 8-second limit.
 
-### AI tools used in Part C
+## Credits
 
-- At run time: the Workers AI model above, only as the fallback for subjects the parser cannot map.
-- While building: Claude (Anthropic) as a coding assistant for the compiler, the keyword table and the tests.
+- [Hono](https://hono.dev) (MIT) for HTTP routing.
+- [Wrangler](https://developers.cloudflare.com/workers/wrangler/) (MIT or Apache-2.0), with Cloudflare Workers, Durable Objects and Workers AI.
+- [TypeScript](https://www.typescriptlang.org) (Apache-2.0) and `@types/node` (MIT).
+- Node.js and its built-in test runner.
+- The problem statement, rule language, rulebook and Night 0 sample in `docs/` come from the organisers of Byte City, RUET CSE Fest 2K27.
