@@ -582,63 +582,65 @@ Via csefest@cse.ruet.ac.bd or facebook.com/ruetcsefest:
 
 ## 12. Traceability checklist (spec item to owner and file)
 
-Tick these off as they're done. Owner letters match section 1.
+Owner letters match section 1. **Update the Status column in every PR.** "done (#n)" means merged into `main` by PR #n; "partial" says what is still missing; blank means not started.
 
-| # | Spec item | Ref | Owner | File |
-|---|---|---|---|---|
-| 1 | `GET /health` returns 200 `{"status":"ok"}` | PS §5 | A | index.ts |
-| 2 | `POST /decide` for every type | PS §5 | A | index.ts |
-| 3 | 400 MALFORMED_JSON (bad JSON or not an object) | PS §8.4 | A | index.ts |
-| 4 | 400 MISSING_FIELD (absent or null; memo and first_seen exceptions) | PS §7.3, §7.6, §8.4 | A | validate.ts |
-| 5 | 400 INVALID_FIELD (types, enums, amount > 0 integer, timestamp format) | PS §7.2, §7.4, §8.4 | A | validate.ts |
-| 6 | 400 UNKNOWN_TYPE | PS §8.4 | A | validate.ts |
-| 7 | 400 UNKNOWN_SESSION | PS §8.4 | A | night.ts |
-| 8 | 400 UNKNOWN_ACCOUNT (account_id; INTERNAL counterparty) | PS §8.4 | A | night.ts |
-| 9 | 400 changes no state and does not take the seq's turn | PS §8.4 | A | night.ts |
-| 10 | 409 PAYLOAD_MISMATCH | PS §8.4 | A | night.ts |
-| 11 | 409 STALE_SEQ | PS §8.4 | A | night.ts |
-| 12 | 422 COMPILATION_FAILED takes its turn; duplicates repeat it | RL §1.8 | A + C | night.ts, compiler.ts |
-| 13 | Failed SESSION_START: default-only ruleset; failed RULES_UPDATE: keep previous | RL §1.8 | A | night.ts |
-| 14 | Duplicate returns the first response exactly, even after rule changes | PS §6 | A | night.ts |
-| 15 | Reorder buffer, process in seq order | PS §6 | A | night.ts |
-| 16 | Gap timeout from `config.gap_timeout_ms`, give up missing seq | PS §6.2, §7.7 | A | night.ts |
-| 17 | Answer every request within 8 s, including buffered ones | PS §6.2, §12 | A + C | night.ts, compiler.ts |
-| 18 | Nights isolated, several in parallel | PS §6 | A | night.ts (one DO each) |
-| 19 | Serial processing inside a night (no interleaving during awaits) | PS §3 "money is real" | A | night.ts |
-| 20 | Plain ACK body for all non-money events | PS §8.2 | A | night.ts |
-| 21 | Money in: credit, APPROVE ["NONE"], even if frozen | PS §10.1, §10.2 step 1 | A | night.ts |
-| 22 | Step 2 ACCOUNT_FROZEN | PS §10.2 | A | night.ts |
-| 23 | Step 3 INSUFFICIENT_FUNDS (strictly lower) | PS §10.2 | A | night.ts |
-| 24 | Step 4 rule engine | PS §10.2, RL §1 | B | evaluate.ts |
-| 25 | Step 5 hold capacity per Dhaka hour of ts; final HOLDs only; never comes back | PS §10.2, §10.3 | A | night.ts |
-| 26 | Step 6 FREEZE action and freeze for the rest of the night | PS §10.2, §10.5 | A + B | night.ts, evaluate.ts |
-| 27 | Step 7 apply money, balance_after, store | PS §10.2 | A | night.ts |
-| 28 | APPROVE debits, HOLD reserves, DECLINE nothing | PS §10.1 | A | night.ts |
-| 29 | INTERNAL: credit receiver on approve, or on LEGIT for a hold | PS §10.1, §10.4 | A | night.ts |
-| 30 | Verdicts: FRAUD releases, LEGIT captures, every other case no effect | PS §10.4 | A | night.ts |
-| 31 | FRAUD on a TRANSFER marks the payee confirmed fraud | PS §10.4 | A | night.ts |
-| 32 | `explanation` on every money event | PS §8.2 | A | night.ts |
-| 33 | Enum values exact, upper case | PS §8.2 | all | all |
-| 34 | Ruleset in force = SESSION_START or latest RULES_UPDATE before the event | RL §1 | A | night.ts |
-| 35 | Priority ascending, tie by id; skip disabled; stop semantics | RL §1.2 | B (sort in C) | evaluate.ts, compiler.ts |
-| 36 | Default when nothing matches | RL §1.2 | B | evaluate.ts |
-| 37 | Combining several matched rules (decided guess, section 5.5) | not in spec | B | evaluate.ts `combine()` |
-| 38 | all/any/not incl. empty groups | RL §1.3 | B | evaluate.ts |
-| 39 | All 10 operators with strict types | RL §1.4 | B | evaluate.ts |
-| 40 | Missing/null/wrong type makes leaf false (except is_missing) | RL §1.4 | B | evaluate.ts |
-| 41 | contains_any NFC + lowercase, empty-string element | RL §1.4 | B | evaluate.ts |
-| 42 | `event.<path>` facts; "" is present | RL §1.5 | B | facts.ts |
-| 43 | 8 built-in facts | RL §1.5, §2 | B | facts.ts |
-| 44 | All features in the table, exact windows, inclusion, empty values | RL §2 | B | facts.ts |
-| 45 | Key missing on current event means feature missing | RL §1.6 item 3 | B | facts.ts |
-| 46 | Window [t − W, t] inclusive; minutes rounded down | RL §1.6 item 4 | B | facts.ts, time.ts |
-| 47 | Undefined names read as missing, never computed | RL §1.6 item 5 | B + C | facts.ts, compiler.ts |
-| 48 | Features only for events reaching step 4 | RL §1.6 item 6 | B | evaluate.ts |
-| 49 | History = all valid non-duplicate processed events, any decision | RL §1.6 item 1 | A | night.ts |
-| 50 | `facts` = every fact read by every enabled rule, null for missing, no event.*, no disabled rules | PS §8.2 | B | evaluate.ts |
-| 51 | Compile English using keyword table and §1.7 conventions | RL §1.7, §2 | C (+B for matcher) | compiler.ts, keywords.ts |
-| 52 | Memo and rule text are data, never instructions | PS §7.4 | C | compiler.ts |
-| 53 | Numbers may exceed 32 bits | RL §1.4 | all | no bitwise ops |
-| 54 | Night 0 replay passes, including the ooo wave | PS §14 | C | scripts/replay.ts |
-| 55 | Public HTTPS URL, no tunnels; up and unchanged until 14 Dec 10 PM | PS §12, RB §3.1 | A | deploy |
-| 56 | Repo, commit hash, README with AI tools and credits, video | PS §13, RB §3.1, §4.1 | C | README.md |
+**Progress (main at `6e70e7b` plus PR #5):** 14 of 56 done, 9 partial, 33 not started.
+
+| # | Spec item | Ref | Owner | File | Status |
+|---|---|---|---|---|---|
+| 1 | `GET /health` returns 200 `{"status":"ok"}` | PS §5 | A | index.ts | done (first commit) |
+| 2 | `POST /decide` for every type | PS §5 | A | index.ts | partial (#4): route forwards to the DO, which answers a stub ACK |
+| 3 | 400 MALFORMED_JSON (bad JSON or not an object) | PS §8.4 | A | index.ts | done (#4) |
+| 4 | 400 MISSING_FIELD (absent or null; memo and first_seen exceptions) | PS §7.3, §7.6, §8.4 | A | validate.ts | |
+| 5 | 400 INVALID_FIELD (types, enums, amount > 0 integer, timestamp format) | PS §7.2, §7.4, §8.4 | A | validate.ts | |
+| 6 | 400 UNKNOWN_TYPE | PS §8.4 | A | validate.ts | |
+| 7 | 400 UNKNOWN_SESSION | PS §8.4 | A | night.ts | |
+| 8 | 400 UNKNOWN_ACCOUNT (account_id; INTERNAL counterparty) | PS §8.4 | A | night.ts | |
+| 9 | 400 changes no state and does not take the seq's turn | PS §8.4 | A | night.ts | |
+| 10 | 409 PAYLOAD_MISMATCH | PS §8.4 | A | night.ts | |
+| 11 | 409 STALE_SEQ | PS §8.4 | A | night.ts | |
+| 12 | 422 COMPILATION_FAILED takes its turn; duplicates repeat it | RL §1.8 | A + C | night.ts, compiler.ts | |
+| 13 | Failed SESSION_START: default-only ruleset; failed RULES_UPDATE: keep previous | RL §1.8 | A | night.ts | |
+| 14 | Duplicate returns the first response exactly, even after rule changes | PS §6 | A | night.ts | |
+| 15 | Reorder buffer, process in seq order | PS §6 | A | night.ts | |
+| 16 | Gap timeout from `config.gap_timeout_ms`, give up missing seq | PS §6.2, §7.7 | A | night.ts | |
+| 17 | Answer every request within 8 s, including buffered ones | PS §6.2, §12 | A + C | night.ts, compiler.ts | |
+| 18 | Nights isolated, several in parallel | PS §6 | A | night.ts (one DO each) | |
+| 19 | Serial processing inside a night (no interleaving during awaits) | PS §3 "money is real" | A | night.ts | |
+| 20 | Plain ACK body for all non-money events | PS §8.2 | A | night.ts | |
+| 21 | Money in: credit, APPROVE ["NONE"], even if frozen | PS §10.1, §10.2 step 1 | A | night.ts | |
+| 22 | Step 2 ACCOUNT_FROZEN | PS §10.2 | A | night.ts | |
+| 23 | Step 3 INSUFFICIENT_FUNDS (strictly lower) | PS §10.2 | A | night.ts | |
+| 24 | Step 4 rule engine | PS §10.2, RL §1 | B | evaluate.ts | partial: `evaluate()` done (#1), not yet called from night.ts |
+| 25 | Step 5 hold capacity per Dhaka hour of ts; final HOLDs only; never comes back | PS §10.2, §10.3 | A | night.ts | |
+| 26 | Step 6 FREEZE action and freeze for the rest of the night | PS §10.2, §10.5 | A + B | night.ts, evaluate.ts | partial: `freeze` from `combine()` done (#1); FREEZE action and frozen state not started |
+| 27 | Step 7 apply money, balance_after, store | PS §10.2 | A | night.ts | |
+| 28 | APPROVE debits, HOLD reserves, DECLINE nothing | PS §10.1 | A | night.ts | |
+| 29 | INTERNAL: credit receiver on approve, or on LEGIT for a hold | PS §10.1, §10.4 | A | night.ts | |
+| 30 | Verdicts: FRAUD releases, LEGIT captures, every other case no effect | PS §10.4 | A | night.ts | |
+| 31 | FRAUD on a TRANSFER marks the payee confirmed fraud | PS §10.4 | A | night.ts | |
+| 32 | `explanation` on every money event | PS §8.2 | A | night.ts | |
+| 33 | Enum values exact, upper case | PS §8.2 | all | all | |
+| 34 | Ruleset in force = SESSION_START or latest RULES_UPDATE before the event | RL §1 | A | night.ts | |
+| 35 | Priority ascending, tie by id; skip disabled; stop semantics | RL §1.2 | B (sort in C) | evaluate.ts, compiler.ts | partial: evaluate.ts done (#1); compiler sort not started |
+| 36 | Default when nothing matches | RL §1.2 | B | evaluate.ts | done (#1) |
+| 37 | Combining several matched rules (decided guess, section 5.5) | not in spec | B | evaluate.ts `combine()` | done (#1) |
+| 38 | all/any/not incl. empty groups | RL §1.3 | B | evaluate.ts | done (#1) |
+| 39 | All 10 operators with strict types | RL §1.4 | B | evaluate.ts | done (#1) |
+| 40 | Missing/null/wrong type makes leaf false (except is_missing) | RL §1.4 | B | evaluate.ts | done (#1) |
+| 41 | contains_any NFC + lowercase, empty-string element | RL §1.4 | B | evaluate.ts | done (#1) |
+| 42 | `event.<path>` facts; "" is present | RL §1.5 | B | facts.ts | done (#1) |
+| 43 | 8 built-in facts | RL §1.5, §2 | B | facts.ts | done (#1) |
+| 44 | All features in the table, exact windows, inclusion, empty values | RL §2 | B | facts.ts | done (#1) |
+| 45 | Key missing on current event means feature missing | RL §1.6 item 3 | B | facts.ts | done (#1) |
+| 46 | Window [t − W, t] inclusive; minutes rounded down | RL §1.6 item 4 | B | facts.ts, time.ts | done (#1) |
+| 47 | Undefined names read as missing, never computed | RL §1.6 item 5 | B + C | facts.ts, compiler.ts | partial: facts.ts and subject matcher done (#1); compiler.ts not started |
+| 48 | Features only for events reaching step 4 | RL §1.6 item 6 | B | evaluate.ts | partial: evaluate.ts done (#1); needs night.ts to call it only at step 4 |
+| 49 | History = all valid non-duplicate processed events, any decision | RL §1.6 item 1 | A | night.ts | |
+| 50 | `facts` = every fact read by every enabled rule, null for missing, no event.*, no disabled rules | PS §8.2 | B | evaluate.ts | done (#1) |
+| 51 | Compile English using keyword table and §1.7 conventions | RL §1.7, §2 | C (+B for matcher) | compiler.ts, keywords.ts | partial: subject matcher done (#1, more fields in open PR #3); compiler.ts not started |
+| 52 | Memo and rule text are data, never instructions | PS §7.4 | C | compiler.ts | |
+| 53 | Numbers may exceed 32 bits | RL §1.4 | all | no bitwise ops | |
+| 54 | Night 0 replay passes, including the ooo wave | PS §14 | C | scripts/replay.ts | partial: replay script in open PR #2; cannot pass until night.ts handles events |
+| 55 | Public HTTPS URL, no tunnels; up and unchanged until 14 Dec 10 PM | PS §12, RB §3.1 | A | deploy | |
+| 56 | Repo, commit hash, README with AI tools and credits, video | PS §13, RB §3.1, §4.1 | C | README.md | partial: README Part B section (PR #5); rest not started |
