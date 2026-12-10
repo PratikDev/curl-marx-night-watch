@@ -131,5 +131,57 @@ console.log(`${reuseOk ? 'PASS' : 'FAIL'}  RULES_UPDATE: broken rule reuses prev
 const copyOk = (prevRs.rules[0].when as any).value === 7000
 console.log(`${copyOk ? 'PASS' : 'FAIL'}  reused rule is a copy`)
 
+// RL §1.8: compiling counts toward the request's 8 s, so rules that each wait on the AI fallback must wait together
+let calls = 0, inFlight = 0, maxInFlight = 0
+const slowAI = { AI: { run: async () => {
+  calls++; inFlight++; maxInFlight = Math.max(maxInFlight, inFlight)
+  await new Promise((r) => setTimeout(r, 50))
+  inFlight--
+  return { response: 'NONE' }
+} } }
+await compileRuleset({ version: 'Z', default: { decision: 'APPROVE', reason: 'NONE' }, rules: [
+  { id: 'R-p1', priority: 1, enabled: true, text: 'If the customer\'s horoscope sign is "Leo", hold it as mule activity and keep checking the rest.' },
+  { id: 'R-p2', priority: 2, enabled: true, text: 'If the customer\'s favourite colour is "red", hold it as mule activity and keep checking the rest.' },
+  { id: 'R-p3', priority: 3, enabled: true, text: 'If the moon phase of the night is 3 or more, hold it as card testing and keep checking the rest.' },
+] }, slowAI)
+const parallelOk = calls === 3 && maxInFlight === 3
+console.log(`${parallelOk ? 'PASS' : 'FAIL'}  rules needing the AI fallback compile in parallel (calls ${calls}, max in flight ${maxInFlight})`)
+
+// in parallel the AI answers out of order (slowest first) and one text compiles twice at once:
+// each rule must still get its own answer, and rules come back in priority, then id order (RL §1.2)
+const answers: [string, number, string][] = [['zodiac', 120, 'f.out_count_10m'], ['kite', 60, 'NONE'], ['tide', 10, 'f.failed_logins_45m']]
+const outOfOrderAI = { AI: { run: async (_model: string, input: unknown) => {
+  const [, ms, reply] = answers.find(([word]) => JSON.stringify(input).includes(word)) ?? ['', 0, 'NONE']
+  await new Promise((r) => setTimeout(r, ms))
+  return { response: reply }
+} } }
+const tideText = 'If the tide level at the branch is 2 or more, hold it as card testing and keep checking the rest.'
+const mixed = await compileRuleset({ version: 'M', default: { decision: 'APPROVE', reason: 'NONE' }, rules: [
+  { id: 'R-k', priority: 2, enabled: true, text: 'If the kite height of the night is 5 or more, hold it as mule activity and keep checking the rest.' },
+  { id: 'R-z', priority: 1, enabled: true, text: 'If the customer\'s zodiac number is 3 or more, hold it as mule activity and keep checking the rest.' },
+  { id: 'R-t2', priority: 3, enabled: true, text: tideText },
+  { id: 'R-t', priority: 1, enabled: true, text: tideText },
+] }, outOfOrderAI)
+const facts = mixed.rules.map((r) => `${r.id}=${'fact' in r.when ? r.when.fact : '?'}`)
+const concurrentOk = mixed.rules.map((r) => r.id).join(',') === 'R-t,R-z,R-k,R-t2'
+  && facts[0] === 'R-t=f.failed_logins_45m' && facts[1] === 'R-z=f.out_count_10m'
+  && facts[2].startsWith('R-k=undefined.') && facts[3] === 'R-t2=f.failed_logins_45m'
+console.log(`${concurrentOk ? 'PASS' : 'FAIL'}  out-of-order AI answers: order kept, each rule its own answer (${facts.join(' ')})`)
+
+// no AI timeout timer may outlive the call it guards (checked before any 3.5 s could pass)
+const timersLeft = process.getActiveResourcesInfo().filter((x) => x === 'Timeout').length
+const timerOk = timersLeft === 0
+console.log(`${timerOk ? 'PASS' : 'FAIL'}  no AI timeout timer left running after the AI answered (${timersLeft})`)
+
+// the 3.5 s timeout still applies: an AI that never answers leaves the subject undefined
+const t0 = Date.now()
+const hung = await compileRuleset({ version: 'H', default: { decision: 'APPROVE', reason: 'NONE' }, rules: [
+  { id: 'R-h', priority: 1, enabled: true, text: 'If the customer\'s lucky number is 7, hold it as mule activity and keep checking the rest.' },
+] }, { AI: { run: () => new Promise(() => {}) } })
+const waited = Date.now() - t0
+const hungWhen = hung.rules[0].when
+const timeoutOk = waited >= 3400 && waited < 5000 && 'fact' in hungWhen && hungWhen.fact.startsWith('undefined.')
+console.log(`${timeoutOk ? 'PASS' : 'FAIL'}  AI that never answers: cut off after ${waited} ms, subject left undefined`)
+
 // a failing case must fail `npm test` (node --test treats a script that exits 0 as passing)
-if (pass !== n || !orderOk || !no422Ok || !reuseOk || !copyOk) process.exit(1)
+if (pass !== n || !orderOk || !no422Ok || !reuseOk || !copyOk || !parallelOk || !concurrentOk || !timeoutOk || !timerOk) process.exit(1)
