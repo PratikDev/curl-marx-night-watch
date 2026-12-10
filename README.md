@@ -6,13 +6,15 @@ Fraud decision service for the Night Watch problem, built with Hono and TypeScri
 
 ## Part A: server, validation and the night
 
-Part A is the server. It receives every event over HTTP, rejects invalid ones, and hands each valid event to the Durable Object that owns its night. That object will put the night's events back in order, keep the ledger and run the decision pipeline (in progress). Facts and rules come from Part B.
+Part A is the server. It receives every event over HTTP, rejects invalid ones, and hands each valid event to the Durable Object that owns its night. That object puts the night's events back in seq order, answers duplicates, keeps the ledger and runs the decision pipeline. Facts and rule evaluation come from Part B, rule compiling from Part C.
 
 | File | What it does |
 |---|---|
 | `src/index.ts` | Routes: `GET /health` and `POST /decide` |
 | `src/validate.ts` | Stateless 400 checks for every event type |
-| `src/night.ts` | `Night` Durable Object, one per `session_id`. For now it answers every event with the plain ACK |
+| `src/night.ts` | `Night` Durable Object, one per `session_id`: loads and saves the night's state |
+| `src/sequencer.ts` | Seq ordering, the gap timer, duplicates, and the stateful 400s and 409s |
+| `src/pipeline.ts` | What one event does: rulesets, analyst verdicts and the money pipeline |
 | `wrangler.jsonc` | Durable Object and Workers AI bindings, plus the `previews` block for branch builds |
 
 ### Routes (`src/index.ts`)
@@ -31,13 +33,49 @@ Part A is the server. It receives every event over HTTP, rejects invalid ones, a
 - A `type` that is not one of the 15 event types is `UNKNOWN_TYPE`.
 - Fields the spec does not list are ignored. Rulesets are only checked to be objects, because the grader's rulesets are always well formed (Rule Language §1.1).
 
-The checks that need the night's state (`UNKNOWN_SESSION`, `UNKNOWN_ACCOUNT` and the 409s) belong in `src/night.ts`.
+The checks that need the night's state (`UNKNOWN_SESSION`, `UNKNOWN_ACCOUNT` and the 409s) are in `src/sequencer.ts`.
 
 **Assumptions.** The spec does not cover these, so we chose:
 
 - `received_at` earlier than `ts` is `INVALID_FIELD`. The spec says this never happens, so a valid event is never rejected.
 - `seq` and `ref_seq` must be 1 or more. Customer day counts, `avg_monthly_out`, account balances, `hold_capacity_per_hour` and `gap_timeout_ms` must be 0 or more.
 - A `type` that is not a string is `INVALID_FIELD`, not `UNKNOWN_TYPE`.
+
+### The night (`src/night.ts`, `src/sequencer.ts`)
+
+Every valid event goes to its night's Durable Object, which hands it to the sequencer. The sequencer checks, in this order (Problem Statement §6, §8.4):
+
+- A seq that was already answered is a duplicate. The same payload gets exactly the first answer, even after the rules changed; a different payload gets `409 PAYLOAD_MISMATCH`.
+- An event for a night that never started gets `400 UNKNOWN_SESSION`. A seq the night has already moved past gets `409 STALE_SEQ`. An `account_id` or INTERNAL counterparty that is not in the night's accounts gets `400 UNKNOWN_ACCOUNT`. None of these 400s change state or take the seq's turn.
+- Anything else waits in a buffer until its turn. Events are processed one at a time in seq order, even while one of them awaits the compiler.
+- When a later seq is waiting and an earlier one is missing, a timer of `config.gap_timeout_ms` starts. When it fires, every missing seq below the lowest waiting one is given up, and its late copy gets `409 STALE_SEQ`.
+
+### Money pipeline (`src/pipeline.ts`)
+
+Money events follow Problem Statement §10.2, steps 1 to 7:
+
+1. Money in (salary, refunds, incoming transfers) is credited and approved, even into a frozen account.
+2. A debit from a frozen account is declined with `ACCOUNT_FROZEN`.
+3. A debit larger than the available balance is declined with `INSUFFICIENT_FUNDS`. An equal balance passes.
+4. The rules in force decide (Part B's evaluator).
+5. A HOLD beyond `hold_capacity_per_hour` in the Dhaka hour of `ts` becomes APPROVE with `HOLD_CAPACITY_EXCEEDED`. A used slot never comes back.
+6. A DECLINE from a rule with a freeze action freezes the account for the rest of the night.
+7. APPROVE debits the account, HOLD reserves the amount, DECLINE changes nothing. An approved INTERNAL transfer credits the receiver at once.
+
+Every money answer carries `balance_after` and an `explanation`. Analyst verdicts follow §10.4: FRAUD releases an open hold and marks a transfer's payee as confirmed fraud; LEGIT captures the hold and credits an INTERNAL receiver. Any other verdict has no money effect.
+
+A ruleset is compiled when it arrives. Only a malformed ruleset shape gets `422 COMPILATION_FAILED`: a failed SESSION_START then uses only the default, and a failed RULES_UPDATE keeps the previous rules (Rule Language §1.8). Readable rulesets never get a 422; see Part C.
+
+### Persistence
+
+The night is saved to Durable Object storage after every event: one key for the small fields (config, rules, balances, holds, frozen accounts) and one key per event for its history entry, answer and payload. A restarted object rebuilds the night from storage, so duplicates still get their first answer. The buffer and timer live in memory only.
+
+**Assumptions.** The spec does not cover these, so we chose:
+
+- A redelivery is the same payload if everything except `received_at` matches.
+- The gap clock starts when a later seq is first left waiting.
+- One gap timeout gives up the whole run of missing seqs. Giving up one per timeout would push a waiting event past 8 s after 5 lost in a row. It changes no answer, because waves arrive within 100 ms and late copies come 4 s later (Problem Statement §6.2).
+- A second SESSION_START in a live night is only ACKed and changes nothing.
 
 ### Deployment
 
@@ -54,6 +92,8 @@ This runs two configs. `tsconfig.json` checks `src/` with only the Worker types,
 ### Tests
 
 - `tests/validate.test.ts` checks that every Night 0 event is valid, then breaks one field per case, as the grader does, and expects the exact error code. It has 67 cases across the envelope, money fields, the customer, counterparty and session config blocks, and every event type with its own fields.
+- `tests/night.test.ts` runs the sequencer and pipeline under Node: the Night 0 replay with its out-of-order wave, then one scenario per rule above (duplicates, stale and mismatched seqs, lost runs, freeze, hold capacity, verdicts, INTERNAL transfers).
+- `npm run replay -- --url <URL>` replays Night 0 against a running service; 10 nights in parallel pass against the live URL.
 
 ## Part B: facts, features and the rule evaluator
 
