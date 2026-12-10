@@ -698,8 +698,8 @@ Owner letters match section 1. **Update the Status column in every PR.** "done (
 | 14 | Duplicate returns the first response exactly, even after rule changes | PS §6 | A | night.ts | done (#8): responses stored by seq, also after a DO reload (tested with a restart) |
 | 15 | Reorder buffer, process in seq order | PS §6 | A | night.ts | done (#8) |
 | 16 | Gap timeout from `config.gap_timeout_ms`, give up missing seq | PS §6.2, §7.7 | A | night.ts | done (#8) |
-| 17 | Answer every request within 8 s, including buffered ones | PS §6.2, §12 | A + C | night.ts, compiler.ts | partial: processing is fast (Night 0 slowest 50 ms locally, #8); AI fallback calls time out at 3.5 s and rules compile in parallel, so compiling adds at most one wait (compiler-part-c, PR pending); live Workers AI latency not measured |
-| 18 | Nights isolated, several in parallel | PS §6 | A | night.ts (one DO each) | done (#8): one DO per session_id |
+| 17 | Answer every request within 8 s, including buffered ones | PS §6.2, §12 | A + C | night.ts, compiler.ts | partial: processing is fast (Night 0 slowest 50 ms locally, #8); AI fallback calls time out at 3.5 s and rules compile in parallel, so compiling adds at most one wait (#10); live Workers AI latency not measured |
+| 18 | Nights isolated, several in parallel | PS §6 | A | night.ts (one DO each) | done (#8): one DO per session_id; 10 Night 0 replays in parallel pass 40/40 each against the live URL (slowest 765 ms) |
 | 19 | Serial processing inside a night (no interleaving during awaits) | PS §3 "money is real" | A | night.ts | done (#8): one event at a time, even across awaits |
 | 20 | Plain ACK body for all non-money events | PS §8.2 | A | night.ts | done (#8) |
 | 21 | Money in: credit, APPROVE ["NONE"], even if frozen | PS §10.1, §10.2 step 1 | A | night.ts | done (#8) |
@@ -737,4 +737,4 @@ Owner letters match section 1. **Update the Status column in every PR.** "done (
 | 53 | Numbers may exceed 32 bits | RL §1.4 | all | no bitwise ops | done: no bitwise ops on numbers in src/ (grep, #8) |
 | 54 | Night 0 replay passes, including the ooo wave | PS §14 | not C (B wrote it) | scripts/replay.mjs | done (#2, #6, #8): `npm run replay` passes 40/40 checks against `wrangler dev` |
 | 55 | Public HTTPS URL, no tunnels; up and unchanged until 14 Dec 10 PM | PS §12, RB §3.1 | A | deploy | partial (#8): live at https://ruet-hackathon-curl-marx.pratikdevofficial1.workers.dev, `npm run replay` passes 40/40 there; "unchanged until 14 Dec 10 PM" holds only if nothing is pushed to `main` after the deadline |
-| 56 | Repo, commit hash, README with AI tools and credits, video | PS §13, RB §3.1, §4.1 | C | README.md | partial: README Parts A (#7), B (#5) and C (#6), plus shared setup, stack and credits (compiler-part-c, PR pending); AI usage disclosure to be agreed by the team before submission; video not started |
+| 56 | Repo, commit hash, README with AI tools and credits, video | PS §13, RB §3.1, §4.1 | C | README.md | partial: README Parts A (#7, #9, #11), B (#5) and C (#6), plus shared setup, stack and credits (#10); AI usage disclosure to be agreed by the team before submission; video not started |
