@@ -1,0 +1,6 @@
+{
+  "extends": "./tsconfig.json",
+  // allowJs lets the .mjs tests count as inputs (parsed, not type-checked), so tsc never finds "no inputs"
+  "compilerOptions": { "types": ["node"], "allowJs": true },
+  "include": ["tests", "scripts"]
+}
