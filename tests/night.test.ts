@@ -116,6 +116,33 @@ test('out-of-order events wait for their turn; a duplicate of a waiting event sh
   assert.deepEqual(await laterAgain, await later)
 })
 
+/** Fails instead of hanging when a request never gets its answer. */
+const answered = (p: Promise<StoredResponse>) =>
+  Promise.race([p, new Promise<never>((_, reject) => setTimeout(() => reject(new Error('request hung')), 500))])
+
+test('a duplicate that arrives while its original is processed shares its answer', async () => {
+  const night = await startNight('APPROVE', { gap: 30 })
+  const first = night.intake(transfer(2, 100))
+  const again = night.intake(transfer(2, 100)) // same tick: the original is mid-processing
+  assert.deepEqual(await answered(again), await first)
+  assert.equal(balances(night)['A-1'], 900, 'processed once')
+  await new Promise((r) => setTimeout(r, 60)) // past the gap timeout
+  assert.deepEqual(night.state!.givenUp, [], 'no seq given up: nothing is missing')
+})
+
+test('a duplicate SESSION_START that arrives while the first is processed shares its answer', async () => {
+  const night = new Sequencer(null)
+  const start = ev(1, 'SESSION_START', {
+    config: {
+      night_start: ts(0), night_end: ts(59), hold_capacity_per_hour: 5, gap_timeout_ms: 30,
+      accounts: [], rules: { version: 'T', default: { decision: 'APPROVE', reason: 'NONE' }, rules: [] },
+    },
+  })
+  const [a, b] = [night.intake(start), night.intake(structuredClone(start))]
+  assert.deepEqual(await answered(b), await a)
+  assert.equal(night.state!.history.length, 1, 'the night started once')
+})
+
 test('a lost event is given up after the gap timeout; its late copy is stale', async () => {
   const night = await startNight('APPROVE', { gap: 30 })
   const t0 = Date.now()
@@ -123,6 +150,26 @@ test('a lost event is given up after the gap timeout; its late copy is stale', a
   assert.ok(Date.now() - t0 >= 25, 'waited for the gap timeout')
   assert.deepEqual(night.state!.givenUp, [2])
   assert.deepEqual(await night.intake(salary(2, 500)), { status: 409, body: { error: 'STALE_SEQ' } })
+})
+
+test('a run of lost events is given up in one gap timeout, not one per event', async () => {
+  const night = await startNight('APPROVE', { gap: 100 })
+  const t0 = Date.now()
+  assert.equal((await bodyOf(night.intake(transfer(6, 100)))).balance_after, 900)
+  const waited = Date.now() - t0
+  assert.ok(waited >= 90 && waited < 200, `waited ${waited} ms: one gap, not four`)
+  assert.deepEqual(night.state!.givenUp, [2, 3, 4, 5])
+  for (const seq of [2, 3, 4, 5]) {
+    assert.deepEqual(await night.intake(salary(seq, 1)), { status: 409, body: { error: 'STALE_SEQ' } })
+  }
+})
+
+test('a missing seq between two waiting ones is given up alone; the waiting ones run in order', async () => {
+  const night = await startNight('APPROVE', { gap: 30 })
+  const [b, a] = [night.intake(transfer(4, 100)), night.intake(transfer(2, 100))]
+  assert.equal((await bodyOf(a)).balance_after, 900)
+  assert.equal((await bodyOf(b)).balance_after, 800)
+  assert.deepEqual(night.state!.givenUp, [3])
 })
 
 test('insufficient funds declines without touching the balance; an equal balance passes', async () => {

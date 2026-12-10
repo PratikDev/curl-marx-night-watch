@@ -253,7 +253,9 @@ Canonical payload: `JSON.stringify` with sorted keys, **excluding `received_at`*
 ### 4.3 Ordering: `pump()` and the gap timer [SPEC PS §6, §6.2]
 - **Serialize processing.** Inside a DO, while you `await` (the LLM fetch, storage), other requests can run. Keep a `processing` flag or a promise chain so only one event is processed at a time.
 - Loop: while `buffer.has(nextSeq)`, process it, resolve its promise, `nextSeq++`.
-- If the buffer is not empty but `nextSeq` is missing and no timer is running: `setTimeout(gap_timeout_ms)`. When it fires and `nextSeq` is still missing: push it to `givenUp`, `nextSeq++`, pump again. Restart the timer for the next gap if needed.
+- If the buffer is not empty but `nextSeq` is missing and no timer is running: `setTimeout(gap_timeout_ms)`. When it fires, give up **every** missing seq from `nextSeq` up to the lowest waiting seq at once: push each to `givenUp`, set `nextSeq` to the lowest waiting seq, pump again. Restart the timer for the next gap if needed.
+- **Decided [GUESS]: one timeout gives up the whole run.** Giving up one seq per timeout would make a run of k lost events cost k × 1.5 s, and from 5 lost in a row the waiting event passes the 8 s limit: a timeout fails all its checks and the grader's ledger diverges. Giving up the whole run changes no answer, because nothing still missing after one timeout can arrive in time: a wave is staggered by at most 100 ms, and a late copy comes 4 s after its slot is given up (PS §6.2).
+- An event leaves the buffer only after its answer is stored, so a duplicate that arrives while it is processed shares that answer instead of being queued again under a passed seq.
 - Clear the timer whenever progress is made. [GUESS] The clock starts when a later seq is first waiting.
 - The 8 s per-request limit includes waiting in the buffer. 1.5 s gap plus processing is fine, but a long chain of gaps could add up; the grader's data is designed around this, so do not over-engineer.
 - SESSION_START is always sent alone, so `nextSeq` starts at 2 after it.
@@ -305,6 +307,7 @@ bal = balances[account_id]
 **Done (#8):** §4.2 to §4.6 are implemented, split by the AGENTS.md size rule into `src/night.ts` (DO and storage), `src/sequencer.ts` (§4.2, §4.3) and `src/pipeline.ts` (§4.4, §4.5). The sequencer and pipeline have no Workers imports, so `tests/night.test.ts` runs them under Node: the Night 0 replay with its out-of-order wave, and one scenario per rule above. `npm run replay` passes 40/40 against `wrangler dev`, and a night reloads correctly after a restart. Guesses, each marked `[GUESS]` in the code:
 - `received_at` is left out when comparing duplicate payloads (§4.2).
 - The gap clock starts when a later seq is first left waiting (§4.3).
+- One gap timeout gives up the whole run of missing seqs below the lowest waiting one (§4.3).
 - A second SESSION_START in a live night is only ACKed and changes nothing.
 
 ---

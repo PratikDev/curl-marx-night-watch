@@ -94,7 +94,6 @@ export class Sequencer {
     try {
       for (let w = this.next(); w; w = this.next()) {
         this.clearTimer() // progress: a new gap starts its own clock
-        this.waiting.delete(w.ev.seq)
         try {
           const { state, response } = await handle(this.state, w.ev, this.options.env)
           state.responses[w.ev.seq] = response
@@ -105,6 +104,9 @@ export class Sequencer {
           w.resolve(response)
         } catch (e) {
           w.reject(e) // a bug, not a spec case: the request fails and the gap timer moves past this seq
+        } finally {
+          // Only now: a duplicate that arrives while the event is processed must find it and share its answer
+          this.waiting.delete(w.ev.seq)
         }
       }
       this.armTimer()
@@ -119,9 +121,13 @@ export class Sequencer {
     if (!state || this.timer !== undefined || this.waiting.size === 0) return
     this.timer = setTimeout(() => {
       this.timer = undefined
-      if (!this.waiting.has(state.nextSeq)) {
-        state.givenUp.push(state.nextSeq) // never waits forever for a lost event (PS §3)
-        state.nextSeq += 1
+      // [GUESS] give up the whole run of missing seqs at once, so a run of lost events costs one
+      // gap_timeout_ms, not one per event (plan §4.3). Nothing still missing now can arrive in time:
+      // a wave is staggered by at most 100 ms, and a late copy comes 4 s after its slot (PS §6.2).
+      const lowestWaiting = Math.min(...this.waiting.keys())
+      if (state.nextSeq < lowestWaiting) {
+        for (let seq = state.nextSeq; seq < lowestWaiting; seq++) state.givenUp.push(seq)
+        state.nextSeq = lowestWaiting // never waits forever for a lost event (PS §3)
         this.options.persist?.(state, null)
       }
       void this.pump()
