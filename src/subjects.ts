@@ -357,6 +357,12 @@ function matchBuiltinOrField(t: string, hasQuote: boolean): SubjectMatch | null 
     return { fact: 'event.merchant.id' }
   }
   if (has(/\bbiller\b|\b(kind|type|category) of bill\b|\bbill (category|type|kind)\b/)) return { fact: 'event.biller_category' }
+  // Beneficiary add fields: before the payee block, since "saved payee" says payee.
+  if (has(/\bbeneficiar|\bsaved\b.*\bpayee\b|\bpayee\b.*\bsaved\b/)) {
+    if (has(/\bbank\b/)) return { fact: 'event.beneficiary.bank' }
+    if (has(/\bname\b|\bcalled\b/)) return { fact: 'event.beneficiary.name' }
+    return { fact: 'event.beneficiary.account_id' }
+  }
   if (has(/\b(payee|recipient|counterparty)('s)?\b/)) {
     if (has(/\bbank\b/)) return { fact: 'event.counterparty.bank' }
     if (has(/\bname\b|\bcalled\b/)) return { fact: 'event.counterparty.name' }
@@ -369,7 +375,12 @@ function matchBuiltinOrField(t: string, hasQuote: boolean): SubjectMatch | null 
   if (has(/\breset method\b|\bmethod\b|\breset (by|through|via|using)\b/)) return { fact: 'event.method' }
   if (has(/\bremittance\b|\bsource country\b|\bsent from abroad\b|\bcame from\b/)) return { fact: 'event.source_country' }
   if (has(/\bsalary\b|\bemployer\b/)) return { fact: 'event.source' }
+  if (has(/\bref(erenced)?[ _-]?seq\b|\bverdict (is )?about\b|\breferenced event\b/)) return { fact: 'event.ref_seq' }
   if (has(/\bverdict\b/)) return { fact: 'event.verdict' }
+  if (has(/\blog ?in\b|\blog ?on\b/) && has(/\bsucce|\bworked\b|\bfail|\bunsuccessful\b|\bdid(n't| not) work\b/))
+    return { fact: 'event.success', op: 'eq', value: !has(/\bfail|\bunsuccessful\b|\bdid(n't| not) work\b/) }
+  if (has(/\b(old|previous|former|original) (device|phone)\b|\bchanged from\b/)) return { fact: 'event.old_device_id' }
+  if (has(/\bnew (device|phone)\b|\bchanged to\b|\bswitched to\b/)) return { fact: 'event.new_device_id' }
   if (has(/\bdevice\b|\bphone\b/)) return { fact: 'event.device_id' }
   if (has(/\bcustomer (id|number)\b/)) return { fact: 'event.customer.id' }
   if (has(/\baccount (id|number)\b/)) return { fact: 'event.account_id' }
