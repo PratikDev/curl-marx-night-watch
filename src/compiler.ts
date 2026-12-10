@@ -825,12 +825,15 @@ async function llmPickKeyword(env: CompilerEnv | undefined, phrase: string, op: 
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     const res = await Promise.race([
-      env.AI.run(FALLBACK_MODEL, { messages: [{ role: 'system', content: system }, { role: 'user', content: user }], max_tokens: 40, temperature: 0 }),
+      // glm-4.7-flash reasons by default and spends max_tokens on it, leaving content null
+      env.AI.run(FALLBACK_MODEL, { messages: [{ role: 'system', content: system }, { role: 'user', content: user }], max_tokens: 40, temperature: 0,
+        chat_template_kwargs: { enable_thinking: false } }),
       new Promise((_r, rej) => { timer = setTimeout(() => rej(new Error('llm timeout')), LLM_TIMEOUT_MS) }),
     ])
-    const txt = typeof res === 'string' ? res
-      : typeof (res as any)?.response === 'string' ? (res as any).response
-      : JSON.stringify(res)
+    const r = res as { response?: unknown; choices?: { message?: { content?: unknown } }[] } | string
+    const out = typeof r === 'string' ? r : typeof r?.response === 'string' ? r.response : r?.choices?.[0]?.message?.content
+    if (typeof out !== 'string') return null // never search reasoning or metadata for a keyword
+    const txt = out
     if (/\bNONE\b/.test(txt)) return null
     const names = [...ALL_KEYWORDS].sort((a, b) => b.length - a.length)
     return names.find((n) => txt.includes(n)) ?? null
