@@ -1,5 +1,20 @@
 {
   "name": "ruet-hackathon-curl-marx",
   "main": "src/index.ts",
-  "compatibility_date": "2026-12-01"
+  "compatibility_date": "2026-12-01",
+  "durable_objects": {
+    "bindings": [{ "name": "NIGHT", "class_name": "Night" }]
+  },
+  // SQLite-backed class: required for Durable Objects on the free plan
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Night"] }],
+  // Workers AI: only the compiler's fallback uses it (free tier, no API key)
+  "ai": { "binding": "AI" },
+  // Branch builds run `wrangler preview`, which doesn't inherit bindings: repeat them here.
+  // Each preview gets its own isolated NIGHT namespace; the migration above still applies.
+  "previews": {
+    "durable_objects": {
+      "bindings": [{ "name": "NIGHT", "class_name": "Night" }]
+    },
+    "ai": { "binding": "AI" }
+  }
 }
