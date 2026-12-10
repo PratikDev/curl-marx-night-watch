@@ -336,4 +336,4 @@ docs/                problem statement, rule language, rulebook, Night 0, team p
 - Node.js and its built-in test runner.
 - The problem statement, rule language, rulebook and Night 0 sample in `docs/` come from the organisers of Byte City, RUET CSE Fest 2K27.
 
-Team curl-marx: Pratik Dev, Samonwita Sarker, walee94.
+Team curl-marx: Samonwita Sarker, Pratik Dev, Radiul Walee and Dipika Nath.
