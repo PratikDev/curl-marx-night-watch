@@ -1,0 +1,17 @@
+{
+  "name": "ruet-hackathon-curl-marx",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "typecheck": "tsc",
+    "deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "hono": "^5.0.1"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2",
+    "wrangler": "^4.172.1"
+  }
+}
