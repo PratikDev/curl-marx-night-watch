@@ -5,12 +5,14 @@
   "scripts": {
     "dev": "wrangler dev",
     "typecheck": "tsc",
-    "deploy": "wrangler deploy"
+    "deploy": "wrangler deploy",
+    "test": "node --test \"tests/**/*.test.ts\""
   },
   "dependencies": {
     "hono": "^5.0.1"
   },
   "devDependencies": {
+    "@types/node": "^26.6.12",
     "typescript": "^7.0.2",
     "wrangler": "^4.172.1"
   }
