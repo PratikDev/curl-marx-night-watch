@@ -119,7 +119,7 @@ const RX = {
   window: /\bthe (?:last |past |previous |preceding )?(\d+) minutes\b(?! ago)/,
   minsSince: /\bminutes?\b[^,;]*\b(ago|since)\b|\bsince\b[^,;]*\bminutes?\b|\bminutes? (have |had )?(passed|elapsed)\b|\bhow many minutes\b|\bminutes from\b/,
   max: /\blargest\b|\bbiggest\b|\bhighest\b|\bmaximum\b|\bmax\b/,
-  sum: /\btotal\b|\bsum\b|\badded up\b|\bcombined\b|\baltogether\b/,
+  sum: /\btotal(s|led|ling)?\b|\bsum\b|\badd(s|ed)? up\b|\bcombined\b|\baltogether\b/,
   distinct: /\bdifferent\b|\bdistinct\b|\bunique\b|\bseparate\b/,
   last: /\blatest\b|\bmost recent(ly)?\b|\blast\b|\bprevious\b/,
   countCue: /\bnumber of\b|\bhow many\b|\btimes\b|\bcount\b|\balready\b|\bearlier\b/,
@@ -144,7 +144,7 @@ const RX = {
   fAccount: /\bsenders?\b|\bsending accounts?\b|\baccounts? (that|which|who)? ?(sent|send|sending|paid|pay|paying)\b|\bpayers?\b|\b(different|distinct|unique|separate) accounts\b/,
   fDevice: /\b(different|distinct|unique|separate) (devices|phones)\b/,
   fMemo: /\bmemos?\b|\bnotes?\b|\bmessages?\b/,
-  fMethod: /\bmethod\b|\bhow .*reset\b|\breset (by|through|via|using)\b/,
+  fMethod: /\bmethod\b|\bhow .*reset\b|\breset (by|through|via|using)\b|\b(done|made|carried out) (by|through|via|using)\b|\bthe way\b/,
   fNewDevice: /\bnew device\b|\b(changed|switched|moved) to\b/,
 }
 
