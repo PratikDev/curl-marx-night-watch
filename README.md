@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/assets/banner.svg" alt="Night Watch banner: APPROVE, HOLD and DECLINE decisions cycling under a night sky" width="900"></p>
+
 # Night Watch
 
 A fraud decision service for the Night Watch problem (Byte City, RUET CSE Fest 2K27). It takes a night of bank events over HTTP, keeps each account's ledger, compiles the fraud desk's rules from plain English, and answers APPROVE, HOLD or DECLINE for every payment.
