@@ -112,5 +112,24 @@ const rs2 = await compileRuleset({ version: 'Y', default: { decision: 'APPROVE',
 const no422Ok = norm(rs2.rules.map((r) => r.when)) === norm([L('event.amount', 'gte', 100), any()])
 console.log(`${no422Ok ? 'PASS' : 'FAIL'}  broken enabled rule -> never matches, ruleset still compiles`)
 
+// RULES_UPDATE: a rule that can't be parsed reuses the previous ruleset's rule with the same id;
+// id/priority/enabled come from the new JSON; a rule with no previous version never matches
+const prevRs = await compileRuleset({ version: 'P', default: { decision: 'APPROVE', reason: 'NONE' }, rules: [
+  { id: 'R-x', priority: 10, enabled: true, text: 'If the amount is 7000 or more, decline it as mule activity, freeze the account, and don\'t check any further rules.' },
+] } as any)
+const upd = await compileRuleset({ version: 'Q', default: { decision: 'APPROVE', reason: 'NONE' }, rules: [
+  { id: 'R-x', priority: 3, enabled: true, text: 'The amount is big again so do something about it.' },
+  { id: 'R-new', priority: 4, enabled: true, text: 'Also unparseable, with no earlier version.' },
+] } as any, undefined, prevRs)
+const reuseOk = norm(upd.rules) === norm([
+  { id: 'R-x', priority: 3, enabled: true, when: L('event.amount', 'gte', 7000), then: T('DECLINE', 'MULE_ACTIVITY', true), stop: true },
+  { id: 'R-new', priority: 4, enabled: true, when: any(), then: T('APPROVE', 'NONE'), stop: false },
+])
+console.log(`${reuseOk ? 'PASS' : 'FAIL'}  RULES_UPDATE: broken rule reuses previous same-id rule, new rule never matches`)
+// the reused rule must be a copy: changing the new ruleset must not touch the previous one
+;(upd.rules[0].when as any).value = 1
+const copyOk = (prevRs.rules[0].when as any).value === 7000
+console.log(`${copyOk ? 'PASS' : 'FAIL'}  reused rule is a copy`)
+
 // a failing case must fail `npm test` (node --test treats a script that exits 0 as passing)
-if (pass !== n || !orderOk || !no422Ok) process.exit(1)
+if (pass !== n || !orderOk || !no422Ok || !reuseOk || !copyOk) process.exit(1)

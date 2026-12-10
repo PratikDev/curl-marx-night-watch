@@ -12,10 +12,15 @@
 //      the leaf reads an undefined fact (missing -> false), which is what RL §1.6 item 5 wants for
 //      things the table doesn't define.
 //
-// compileRuleset never fails a whole ruleset (no 422): PS §8.4 says 422 is "never the expected answer",
-// and a 422 would leave the night on default-only (SESSION_START) or stale (RULES_UPDATE) rules.
-// A rule whose STRUCTURE can't be parsed (no outcome, no stop flag, mixed and/or, ...) is kept but can
-// never match, and is logged; every other rule of the ruleset still works.
+// compileRuleset never fails a whole ruleset (no 422). PS §8.4 says 422 is "never the expected answer";
+// RL §1.8 says that after a 422 "every later answer is graded against the correct rules", while the night
+// runs on default-only (SESSION_START) or old (RULES_UPDATE) rules. Grader rulesets are always valid
+// (RL §1.1), so a failure is always a parser gap, and losing one rule beats losing them all.
+// A rule whose STRUCTURE can't be parsed (no outcome, no stop flag, mixed and/or, ...) is logged and:
+//   - on a RULES_UPDATE, reuses the previous ruleset's rule with the same id, if there is one (a rule said
+//     again in new words usually keeps its meaning: the one case where keeping the old rules is closer);
+//   - otherwise never matches ({any: []} is false), so it reads no facts and decides nothing.
+// Every other rule of the ruleset still works. Team decision 2026-12-10 (option 1 of the 422 review).
 //
 // Subjects are matched twice: by resolveSubject() below and by Person B's matchSubject() (subjects.ts).
 // B's matcher fills in whatever this parser can't resolve.
@@ -41,7 +46,13 @@ export interface CompilerEnv { AI?: { run: (model: string, input: unknown) => Pr
 export const FALLBACK_MODEL = '@cf/zai-org/glm-4.7-flash'
 const LLM_TIMEOUT_MS = 3500
 
-export async function compileRuleset(raw: RawRuleset, env?: unknown): Promise<CompiledRuleset> {
+/**
+ * Compile a ruleset (SESSION_START: config.rules, RULES_UPDATE: ev.rules).
+ * @param previous the ruleset in force before this one: pass state.ruleset on RULES_UPDATE, nothing on
+ *                 SESSION_START. Only used as the fallback for a rule that can't be parsed (see header).
+ * Throws CompileError only if `raw` isn't a ruleset object at all (never happens with the grader).
+ */
+export async function compileRuleset(raw: RawRuleset, env?: unknown, previous?: CompiledRuleset | null): Promise<CompiledRuleset> {
   if (!raw || typeof raw !== 'object' || !Array.isArray(raw.rules) || !raw.default) {
     throw new CompileError('ruleset shape')
   }
@@ -50,11 +61,17 @@ export async function compileRuleset(raw: RawRuleset, env?: unknown): Promise<Co
     try {
       out.push(await compileRule(r, env as CompilerEnv | undefined))
     } catch (e) {
-      // Never fail the whole ruleset (see header). The broken rule can never match ({any: []} is false),
-      // so it reads no facts and decides nothing; a disabled one is skipped anyway (RL §1.2).
-      if (r.enabled !== false) console.warn(`[compiler] rule ${r.id} not compiled (${String(e)}): ${r.text}`)
-      out.push({ id: r.id, priority: r.priority, enabled: r.enabled, when: { any: [] },
-        then: { decision: 'APPROVE', reason: 'NONE', freeze: false }, stop: false })
+      // Never fail the whole ruleset (see header). id, priority and enabled always come from the new JSON.
+      const prev = previous?.rules?.find((p) => p.id === r.id)
+      if (r.enabled !== false) {
+        console.warn(`[compiler] rule ${r.id} not compiled (${String(e)}); ` +
+          `${prev ? 'reusing its previous version' : 'it will never match'}: ${r.text}`)
+      }
+      out.push(prev
+        ? { id: r.id, priority: r.priority, enabled: r.enabled, when: structuredClone(prev.when),
+            then: { ...prev.then }, stop: prev.stop }
+        : { id: r.id, priority: r.priority, enabled: r.enabled, when: { any: [] },
+            then: { decision: 'APPROVE', reason: 'NONE', freeze: false }, stop: false })
     }
   }
   out.sort((a, b) => a.priority - b.priority || cmpCodePoint(a.id, b.id))
