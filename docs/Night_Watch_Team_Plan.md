@@ -231,6 +231,11 @@ Return the first error code or null. Each invalid test event has exactly one pro
 - Ignore unknown extra fields.
 - [GUESS] Nested fields are validated the same way; `15000.0` arrives in JS as `15000`, so it will pass, which is fine.
 
+**Done (branch `part-a/validate`):** `src/validate.ts` implements everything above, wired into `/decide` before the DO is touched; 67 cases in `tests/validate.test.ts`. Guesses it adds, each marked `[GUESS]` in the code:
+- `received_at` earlier than `ts` is `INVALID_FIELD` (PS §7.2 says it never happens, so a valid event is never rejected).
+- Lower bounds: `seq` and `ref_seq` ≥ 1; customer day counts, `avg_monthly_out`, account `balance`, `hold_capacity_per_hour` and `gap_timeout_ms` ≥ 0.
+- A non-string `type` is `INVALID_FIELD`, not `UNKNOWN_TYPE`.
+
 ### 4.2 `night.ts` request flow (in this order)
 1. **No state yet** and type is not SESSION_START: `400 UNKNOWN_SESSION`.
 2. **Seq already processed** (`responses[seq]` exists): if canonical payload equals `payloads[seq]`, return the stored response **byte-for-byte as before** (even a 422). Else `409 PAYLOAD_MISMATCH`.
@@ -584,19 +589,19 @@ Via csefest@cse.ruet.ac.bd or facebook.com/ruetcsefest:
 
 Owner letters match section 1. **Update the Status column in every PR.** "done (#n)" means merged into `main` by PR #n; "partial" says what is still missing; blank means not started.
 
-**Progress (main at `6e70e7b` plus PRs #5, #3 and #2):** 14 of 56 done, 9 partial, 33 not started.
+**Progress (main at `8535f13` plus branch `part-a/validate`):** 17 of 56 done, 10 partial, 29 not started.
 
 | # | Spec item | Ref | Owner | File | Status |
 |---|---|---|---|---|---|
 | 1 | `GET /health` returns 200 `{"status":"ok"}` | PS §5 | A | index.ts | done (first commit) |
 | 2 | `POST /decide` for every type | PS §5 | A | index.ts | partial (#4): route forwards to the DO, which answers a stub ACK |
 | 3 | 400 MALFORMED_JSON (bad JSON or not an object) | PS §8.4 | A | index.ts | done (#4) |
-| 4 | 400 MISSING_FIELD (absent or null; memo and first_seen exceptions) | PS §7.3, §7.6, §8.4 | A | validate.ts | |
-| 5 | 400 INVALID_FIELD (types, enums, amount > 0 integer, timestamp format) | PS §7.2, §7.4, §8.4 | A | validate.ts | |
-| 6 | 400 UNKNOWN_TYPE | PS §8.4 | A | validate.ts | |
+| 4 | 400 MISSING_FIELD (absent or null; memo and first_seen exceptions) | PS §7.3, §7.6, §8.4 | A | validate.ts | done (part-a/validate, PR pending) |
+| 5 | 400 INVALID_FIELD (types, enums, amount > 0 integer, timestamp format) | PS §7.2, §7.4, §8.4 | A | validate.ts | done (part-a/validate, PR pending) |
+| 6 | 400 UNKNOWN_TYPE | PS §8.4 | A | validate.ts | done (part-a/validate, PR pending) |
 | 7 | 400 UNKNOWN_SESSION | PS §8.4 | A | night.ts | |
 | 8 | 400 UNKNOWN_ACCOUNT (account_id; INTERNAL counterparty) | PS §8.4 | A | night.ts | |
-| 9 | 400 changes no state and does not take the seq's turn | PS §8.4 | A | night.ts | |
+| 9 | 400 changes no state and does not take the seq's turn | PS §8.4 | A | night.ts | partial (part-a/validate): stateless 400s are answered before the DO; UNKNOWN_SESSION and UNKNOWN_ACCOUNT not started |
 | 10 | 409 PAYLOAD_MISMATCH | PS §8.4 | A | night.ts | |
 | 11 | 409 STALE_SEQ | PS §8.4 | A | night.ts | |
 | 12 | 422 COMPILATION_FAILED takes its turn; duplicates repeat it | RL §1.8 | A + C | night.ts, compiler.ts | |
