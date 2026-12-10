@@ -1,271 +1,332 @@
 # Night Watch
 
-Fraud decision service for the Night Watch problem, built with Hono and TypeScript on Cloudflare Workers.
+A fraud decision service for the Night Watch problem (Byte City, RUET CSE Fest 2K27). It takes a night of bank events over HTTP, keeps each account's ledger, compiles the fraud desk's rules from plain English, and answers APPROVE, HOLD or DECLINE for every payment.
 
-**Live service:** https://ruet-hackathon-curl-marx.pratikdevofficial1.workers.dev (`GET /health`, `POST /decide`). Check it with `npm run replay -- --url <that URL>`, which replays Night 0 against it.
+**Live:** https://ruet-hackathon-curl-marx.pratikdevofficial1.workers.dev, serving `GET /health` and `POST /decide`.
 
-## Setup
+Built with TypeScript and [Hono](https://hono.dev) on Cloudflare Workers, with one Durable Object per night.
 
-You need Node 22.18 or later, because Node runs the TypeScript sources directly, and npm.
+## Contents
+
+- [Quick start](#quick-start)
+- [What the service does](#what-the-service-does)
+- [Architecture](#architecture)
+- [Life of a request](#life-of-a-request)
+- [Ordering, duplicates and lost events](#ordering-duplicates-and-lost-events)
+- [The money pipeline](#the-money-pipeline)
+- [Compiling English rules](#compiling-english-rules)
+- [Evaluating rules](#evaluating-rules)
+- [Persistence](#persistence)
+- [Assumptions](#assumptions)
+- [Tests](#tests)
+- [Project layout](#project-layout)
+- [AI tools used](#ai-tools-used)
+- [Credits](#credits)
+
+## Quick start
+
+Requires Node 22.18 or later (Node runs the TypeScript sources directly) and npm. No API keys are needed.
 
 ```
 npm install
-npm run dev          # local service on http://localhost:8787 (wrangler dev)
-npm test             # all tests
+npm run dev          # local service on http://localhost:8787
+npm test             # all tests (Node's built-in runner)
 npm run typecheck    # both TypeScript configs
-npm run replay       # replays Night 0 against http://localhost:8787 (scripts/replay.mjs)
-npm run deploy       # wrangler deploy; normally a push to main deploys (Part A, Deployment)
+npm run replay       # replays Night 0 against http://localhost:8787
+npm run replay -- --url https://ruet-hackathon-curl-marx.pratikdevofficial1.workers.dev
 ```
 
-No API keys are needed. With `npm run dev`, the compiler's Workers AI fallback calls the real Workers AI, which needs `npx wrangler login`.
+`npm run dev` uses the real Workers AI for the compiler's fallback, so run `npx wrangler login` once. Deploys happen on push to `main` (see [Deployment](#deployment)).
 
-## Tech stack and architecture
+## What the service does
 
-TypeScript on Cloudflare Workers. Hono serves the HTTP routes. Each night (`session_id`) is one Durable Object with SQLite-backed storage. Workers AI is used only as the rule compiler's fallback. Tests run on Node's built-in test runner, and type checking uses TypeScript with Wrangler's generated Worker types.
+The grader sends one night of events. Each event has a `session_id` (the night) and a `seq` (its place in the night). The first event, `SESSION_START`, carries the accounts and the first ruleset. Later events are logins, SIM swaps, new payees, salary credits, transfers, card payments, cash-outs, analyst verdicts and rule updates.
 
-A request flows through these files:
+For every event the service sends back one answer:
 
-1. `src/index.ts`: routes and JSON parsing.
-2. `src/validate.ts`: stateless 400 checks.
-3. `src/night.ts`: the night's Durable Object and its storage.
-4. `src/sequencer.ts`: seq order, duplicates, and stale or unknown deliveries.
-5. `src/pipeline.ts`: rulesets, verdicts and the money pipeline. It uses the compiler (`src/compiler.ts`) for rulesets and the evaluator (`src/evaluate.ts`, `src/facts.ts`) for decisions.
+- Non-money events get a plain `ACK`.
+- Money coming in is credited and approved.
+- Money going out runs through the rules, which decide APPROVE, HOLD or DECLINE. A DECLINE can also freeze the account.
+- Invalid events get a `400` with an exact error code; conflicting redeliveries get a `409`.
 
-## Part A: server, validation and the night
+A real exchange from the Night 0 sample, seq 6, a transfer under ruleset R-2:
 
-Part A is the server. It receives every event over HTTP, rejects invalid ones, and hands each valid event to the Durable Object that owns its night. That object puts the night's events back in seq order, answers duplicates, keeps the ledger and runs the decision pipeline. Facts and rule evaluation come from Part B, rule compiling from Part C.
+```json
+{
+  "decision": "HOLD",
+  "reason_codes": ["ACCOUNT_TAKEOVER"],
+  "matched_rules": ["R-ATO-03"],
+  "actions": [],
+  "balance_after": 65000,
+  "facts": {
+    "f.mins_since_sim_swap": 15,
+    "counterparty.is_new": true,
+    "f.out_count_10m": 0,
+    "f.failed_logins_45m": 2
+  },
+  "explanation": "HOLD by R-ATO-03 (ACCOUNT_TAKEOVER); facts: f.mins_since_sim_swap=15, counterparty.is_new=true, f.out_count_10m=0, f.failed_logins_45m=2."
+}
+```
 
-| File | What it does |
-|---|---|
-| `src/index.ts` | Routes: `GET /health` and `POST /decide` |
-| `src/validate.ts` | Stateless 400 checks for every event type |
-| `src/night.ts` | `Night` Durable Object, one per `session_id`: loads and saves the night's state |
-| `src/sequencer.ts` | Seq ordering, the gap timer, duplicates, and the stateful 400s and 409s |
-| `src/pipeline.ts` | What one event does: rulesets, analyst verdicts and the money pipeline |
-| `wrangler.jsonc` | Durable Object and Workers AI bindings, plus the `previews` block for branch builds |
+R-ATO-03 reads, in English: *"If the customer has failed to log in 2 or more times in the 45 minutes before this event, and their SIM was swapped 60 minutes ago or less, hold it for the analysts as an account takeover, and keep checking the rest."* The service compiled that sentence into a condition tree when the rule update arrived, then evaluated it against this transfer.
 
-### Routes (`src/index.ts`)
+## Architecture
 
-- `GET /health` returns `{"status":"ok"}` with HTTP 200.
-- `POST /decide` parses the body. Invalid JSON, or JSON that is not an object, gets `400 MALFORMED_JSON`. The event is then validated, and only a valid event reaches its night, so a 400 never changes any state (Problem Statement §8.4).
-- Each `session_id` maps to its own Durable Object, so nights are fully isolated and one night's events are handled in one place.
+```mermaid
+flowchart LR
+    G[Grader] -->|HTTPS| W
+
+    subgraph Worker["Cloudflare Worker (stateless)"]
+        W["index.ts<br/>routes, JSON parse"] --> V["validate.ts<br/>stateless 400s"]
+    end
+
+    V -->|"one object per session_id"| N
+
+    subgraph DO["Durable Object: Night (one per night)"]
+        N["night.ts<br/>load and save state"] --> S["sequencer.ts<br/>seq order, duplicates,<br/>gap timer, 409s"]
+        S --> P["pipeline.ts<br/>rulesets, verdicts,<br/>money pipeline"]
+        P --> C["compiler.ts<br/>English to rule tree"]
+        P --> E["evaluate.ts + facts.ts<br/>facts, features, decision"]
+        N <--> ST[("SQLite-backed<br/>storage")]
+    end
+
+    C -.->|"only for a subject<br/>the parser can't map"| AI["Workers AI"]
+```
+
+**Why a Durable Object per night.** Worker instances share no memory, so balances, holds and seq order can't live in a plain Worker. A Durable Object gives each `session_id` exactly one single-threaded instance with its own storage. Nights are isolated from each other and can run in parallel, while the events inside one night are handled one at a time.
+
+## Life of a request
+
+```mermaid
+flowchart TD
+    A["POST /decide"] --> B{"Valid JSON object?"}
+    B -- no --> B1["400 MALFORMED_JSON"]
+    B -- yes --> C{"validate(event)"}
+    C -- error --> C1["400 MISSING_FIELD /<br/>INVALID_FIELD / UNKNOWN_TYPE"]
+    C -- ok --> D["Durable Object for session_id"]
+    D --> E{"seq already answered?"}
+    E -- "same payload" --> E1["repeat the first answer exactly"]
+    E -- "different payload" --> E2["409 PAYLOAD_MISMATCH"]
+    E -- no --> F{"Night started?"}
+    F -- no --> F1["400 UNKNOWN_SESSION"]
+    F -- yes --> G{"seq already given up?"}
+    G -- yes --> G1["409 STALE_SEQ"]
+    G -- no --> H{"account_id known?<br/>(and INTERNAL counterparty)"}
+    H -- no --> H1["400 UNKNOWN_ACCOUNT"]
+    H -- yes --> I["wait in the buffer<br/>until its seq's turn"]
+    I --> J["pipeline: process the event"]
+    J --> K["save state, store the answer,<br/>reply"]
+```
+
+A `400` never changes state and never takes the seq's turn (Problem Statement §8.4). The stateless checks run in the Worker before the night is touched; the ones that need the night's state (`UNKNOWN_SESSION`, `UNKNOWN_ACCOUNT`) run in the sequencer and are never buffered or stored.
 
 ### Validation (`src/validate.ts`)
 
-`validate(event)` returns the first error code, or `null` when the event is valid. Each event type has a shape listing its fields (Problem Statement §7.3 to §7.7), and the shapes are typed against the event type list, so adding a type without a shape fails the type check.
+Each event type has a shape listing its fields (Problem Statement §7.3 to §7.7). The shapes are typed against the list of event types, so adding a type without a shape fails the type check.
 
-- A field that is absent or `null` is `MISSING_FIELD`. Two exceptions: `memo` may be absent or `null`, and `counterparty.first_seen` must be present but may be `null`.
-- A wrong type or an impossible value is `INVALID_FIELD`: a non-integer or non-positive amount, an unknown enum value, a boolean where a number belongs, or a malformed timestamp or date.
-- Timestamps must be exactly `YYYY-MM-DDTHH:MM:SS+06:00` and a real date and time, so `2026-02-30` is rejected.
-- A `type` that is not one of the 15 event types is `UNKNOWN_TYPE`.
-- Fields the spec does not list are ignored. Rulesets are only checked to be objects, because the grader's rulesets are always well formed (Rule Language §1.1).
+- Absent or `null` is `MISSING_FIELD`. Exceptions: `memo` may be absent or `null`; `counterparty.first_seen` must be present but may be `null`.
+- A wrong type or impossible value is `INVALID_FIELD`: a non-integer or non-positive amount, an unknown enum value, a boolean where a number belongs, a malformed timestamp.
+- Timestamps must be exactly `YYYY-MM-DDTHH:MM:SS+06:00` and a real date, so `2026-02-30` is rejected.
+- A `type` outside the 15 event types is `UNKNOWN_TYPE`.
+- Fields the spec doesn't list are ignored. Rulesets are only checked to be objects, since the grader's rulesets are always well formed (Rule Language §1.1).
 
-The checks that need the night's state (`UNKNOWN_SESSION`, `UNKNOWN_ACCOUNT` and the 409s) are in `src/sequencer.ts`.
+## Ordering, duplicates and lost events
 
-**Assumptions.** The spec does not cover these, so we chose:
+Events can arrive out of order, twice, or not at all (Problem Statement §6). The sequencer puts them back in seq order before anything else happens.
 
-- `received_at` earlier than `ts` is `INVALID_FIELD`. The spec says this never happens, so a valid event is never rejected.
-- `seq` and `ref_seq` must be 1 or more. Customer day counts, `avg_monthly_out`, account balances, `hold_capacity_per_hour` and `gap_timeout_ms` must be 0 or more.
-- A `type` that is not a string is `INVALID_FIELD`, not `UNKNOWN_TYPE`.
+```mermaid
+sequenceDiagram
+    participant G as Grader
+    participant S as Sequencer
+    participant P as Pipeline
 
-### The night (`src/night.ts`, `src/sequencer.ts`)
+    G->>S: seq 4
+    Note over S: seq 3 missing: buffer seq 4,<br/>start the gap timer
+    G->>S: seq 3
+    S->>P: process seq 3
+    S->>P: process seq 4
+    S-->>G: answer 3, answer 4
 
-Every valid event goes to its night's Durable Object, which hands it to the sequencer. The sequencer checks, in this order (Problem Statement §6, §8.4):
+    G->>S: seq 4 again (same payload)
+    S-->>G: stored answer for 4, unchanged
 
-- A seq that was already answered is a duplicate. The same payload gets exactly the first answer, even after the rules changed; a different payload gets `409 PAYLOAD_MISMATCH`.
-- An event for a night that never started gets `400 UNKNOWN_SESSION`. A seq the night has already moved past gets `409 STALE_SEQ`. An `account_id` or INTERNAL counterparty that is not in the night's accounts gets `400 UNKNOWN_ACCOUNT`. None of these 400s change state or take the seq's turn.
-- Anything else waits in a buffer until its turn. Events are processed one at a time in seq order, even while one of them awaits the compiler.
-- When a later seq is waiting and an earlier one is missing, a timer of `config.gap_timeout_ms` starts. When it fires, every missing seq below the lowest waiting one is given up, and its late copy gets `409 STALE_SEQ`.
+    G->>S: seq 9
+    Note over S: seqs 7 and 8 missing
+    Note over S: gap_timeout_ms passes
+    Note over S: give up 7 and 8
+    S->>P: process seq 9
+    G->>S: seq 7 arrives late
+    S-->>G: 409 STALE_SEQ
+```
 
-### Money pipeline (`src/pipeline.ts`)
+- Events are processed strictly one at a time, in seq order, even while one of them is waiting on the compiler.
+- When a later seq is waiting and an earlier one is missing, a timer of `config.gap_timeout_ms` starts. When it fires, every missing seq below the lowest waiting one is given up.
+- A duplicate with the same payload gets exactly the first answer, even after the rules have changed since. A different payload under an answered seq gets `409 PAYLOAD_MISMATCH`.
 
-Money events follow Problem Statement §10.2, steps 1 to 7:
+## The money pipeline
 
-1. Money in (salary, refunds, incoming transfers) is credited and approved, even into a frozen account.
-2. A debit from a frozen account is declined with `ACCOUNT_FROZEN`.
-3. A debit larger than the available balance is declined with `INSUFFICIENT_FUNDS`. An equal balance passes.
-4. The rules in force decide (Part B's evaluator).
-5. A HOLD beyond `hold_capacity_per_hour` in the Dhaka hour of `ts` becomes APPROVE with `HOLD_CAPACITY_EXCEEDED`. A used slot never comes back.
-6. A DECLINE from a rule with a freeze action freezes the account for the rest of the night.
-7. APPROVE debits the account, HOLD reserves the amount, DECLINE changes nothing. An approved INTERNAL transfer credits the receiver at once.
+Every money event goes through Problem Statement §10.2, steps 1 to 7, in `src/pipeline.ts`:
 
-Every money answer carries `balance_after` and an `explanation`. Analyst verdicts follow §10.4: FRAUD releases an open hold and marks a transfer's payee as confirmed fraud; LEGIT captures the hold and credits an INTERNAL receiver. Any other verdict has no money effect.
+```mermaid
+flowchart TD
+    A["Money event"] --> B{"Money in?<br/>salary, refund,<br/>incoming transfer"}
+    B -- yes --> B1["credit the account<br/>APPROVE, NONE<br/>(even if frozen)"]
+    B -- no --> C{"Account frozen?"}
+    C -- yes --> C1["DECLINE<br/>ACCOUNT_FROZEN"]
+    C -- no --> D{"amount > available<br/>balance?"}
+    D -- yes --> D1["DECLINE<br/>INSUFFICIENT_FUNDS"]
+    D -- no --> E["Step 4: run the rules in force"]
+    E --> F{"HOLD, and this Dhaka hour's<br/>hold capacity is used up?"}
+    F -- yes --> F1["APPROVE instead<br/>HOLD_CAPACITY_EXCEEDED"]
+    F -- no --> G{"DECLINE with freeze?"}
+    F1 --> H
+    G -- yes --> G1["freeze the account<br/>for the rest of the night"]
+    G -- no --> H
+    G1 --> H["Apply money:<br/>APPROVE debits, HOLD reserves,<br/>DECLINE changes nothing"]
+    H --> I["reply with balance_after<br/>and an explanation"]
+```
 
-A ruleset is compiled when it arrives. Only a malformed ruleset shape gets `422 COMPILATION_FAILED`: a failed SESSION_START then uses only the default, and a failed RULES_UPDATE keeps the previous rules (Rule Language §1.8). Readable rulesets never get a 422; see Part C.
+- An equal balance passes step 3; only a strictly larger amount is declined.
+- A used hold slot never comes back, even if the hold is later released.
+- An approved `INTERNAL` transfer credits the receiver at once.
+- `balance_after` is the available balance of the event's own account after the event, on every money answer.
 
-### Persistence
+**Analyst verdicts** (§10.4) refer back to a held payment:
 
-The night is saved to Durable Object storage after every event: one key for the small fields (config, rules, balances, holds, frozen accounts) and one key per event for its history entry, answer and payload. A restarted object rebuilds the night from storage, so duplicates still get their first answer. The buffer and timer live in memory only.
+| Verdict | Effect |
+|---|---|
+| `FRAUD` | Releases the held amount. On a transfer, marks the payee as confirmed fraud (read later by `counterparty.confirmed_fraud`). |
+| `LEGIT` | Captures the hold. On an `INTERNAL` transfer, credits the receiver. |
+| anything else | No money effect, for example a verdict on a HOLD that capacity turned into APPROVE. |
 
-**Assumptions.** The spec does not cover these, so we chose:
+## Compiling English rules
 
-- A redelivery is the same payload if everything except `received_at` matches.
-- The gap clock starts when a later seq is first left waiting.
-- One gap timeout gives up the whole run of missing seqs. Giving up one per timeout would push a waiting event past 8 s after 5 lost in a row. It changes no answer, because waves arrive within 100 ms and late copies come 4 s later (Problem Statement §6.2).
-- A second SESSION_START in a live night is only ACKed and changes nothing.
+Rules arrive as English sentences in `SESSION_START` and `RULES_UPDATE`. The compiler turns each sentence into a condition tree plus an outcome. The main path is a deterministic parser built on the Rule Language keyword table: no network, the same answer every time, a few milliseconds per rule. A Workers AI model is consulted only for a subject phrase the parser can't map.
+
+```mermaid
+flowchart TD
+    A["Rule text"] --> B["Normalise: straighten quotes,<br/>set aside quoted values"]
+    B --> C["Outcome: decision, reason,<br/>freeze, stop<br/>(fixed words of RL §1.7)"]
+    C --> D["Group: all / any / not,<br/>both…and, either…or, lists"]
+    D --> E["Each condition:<br/>operator + typed value"]
+    E --> F{"Subject maps to<br/>one keyword?"}
+    F -- yes --> H["keyword"]
+    F -- no --> G{"Workers AI names<br/>a real keyword?<br/>(3.5 s limit)"}
+    G -- yes --> H
+    G -- no --> U["undefined.name<br/>(always reads as missing)"]
+    H --> V["Validate the tree,<br/>sort by priority then id,<br/>cache by rule text"]
+    U --> V
+```
+
+1. **Normalise.** Curly quotes are straightened. Quoted values and bracketed text are set aside first, so a memo word like `"new payee"` never acts as a cue word, and the value keeps its case and script (Bangla included).
+2. **Outcome.** Decision, reason, freeze and stop come only from the fixed phrases of Rule Language §1.7, such as "hold it for the analysts", "as an account takeover", "freeze the account" and "don't check any further rules". The outcome may come before or after the condition.
+3. **Grouping.** Split on commas, "and" and "or" at the top level. "both … and" gives `all`, "either … or" gives `any`, "all of these: A, B and C" and "any one of these: …" give lists, "it is not the case that" gives `not`.
+4. **Operator and value.** Longer phrases are checked first, so "no more than" is never read as "more than". `5000` and `the number 1` are numbers, `the string "7000"` is text, enum words come out upper case, and negative numbers keep their sign.
+5. **Subject to keyword.** A feature is picked from the table by its event kinds, what it measures (count, total, largest, distinct, latest, minutes since), window, filter and key. A second matcher (`src/subjects.ts`) fills gaps and gives a second opinion; when the two disagree the compiler logs it and keeps its own answer.
+6. **Undefined names.** A subject the table doesn't define, such as failed logins in the last 40 minutes, becomes `undefined.<name>` and reads as missing (Rule Language §1.6 item 5).
+7. **Check and sort.** Operators, value types, fact names and "freeze only with DECLINE" are validated. Rules are sorted by priority, then id in code-point order.
+
+**Workers AI fallback.** The model (`@cf/zai-org/glm-4.7-flash`, through the `AI` binding) sees one subject phrase and the keyword list, is told the phrase is data and not instructions, and must answer with one keyword. Anything that isn't a real keyword is discarded. Rules of a ruleset compile in parallel, so the fallback adds at most one 3.5 s wait to a request, inside the 8 s limit. Without the binding, as in the tests, the fallback is skipped.
+
+Limitations we know about:
+
+- A list nested as a middle item of another list ("A: x, y, and B") is read to the end of the sentence.
+- Enum lists in plain words ("students or elderly customers") only work in simple forms; quoted values always work.
+- "made away from their home city" is read as `txn.geo_is_home` equals `false`.
+
+## Evaluating rules
+
+`src/facts.ts` computes the facts a rule reads; `src/evaluate.ts` runs the rules and combines the matches.
+
+**Facts.** The 8 built-in facts (`account.balance`, `txn.hour`, `txn.geo_is_home`, `counterparty.is_new` and so on) exist only for money-out events. `event.<path>` reads a field of the current event; an empty string counts as present.
+
+**Features.** The 49 `f.*` features of Rule Language §2 are written as data, one row per keyword: which event types count, which key the past event must share (account, customer, card, device or payee), the window, an optional filter and the aggregation. One function computes all of them.
+
+- A window of W minutes covers `[t − W, t]`, so an event exactly W minutes earlier counts. Minutes are rounded down.
+- The current event is not counted, except by the six features the table marks as inclusive (`f.agents_90m`, `f.card_max_120m`, `f.cp_senders_30m`, `f.senders_15m`, `f.senders_to_cp_60m`, `f.out_sum_30m_inc`).
+- If the current event has no value for the key, the feature is missing (card features on a transfer, for example).
+- An empty result is 0 for count, sum and distinct, and missing for max, last and minutes since.
+- History holds every valid, non-duplicate processed event, whatever its decision, from seq 1, so features see events from before a rule update.
+
+**Operators** (Rule Language §1.4). A missing or `null` value makes every operator false except `is_missing`, including `neq` and `not_in`. `eq` and `in` need matching types, so `1` never equals `true`. `contains_any` ignores case and compares in Unicode NFC, so Bangla matches. An empty `all` is true and an empty `any` is false.
+
+**Order.** Rules run by ascending priority, ties broken by id. Disabled rules are skipped. A matched rule with `stop` ends evaluation. If nothing matches, the ruleset's default applies.
+
+**The `facts` block** lists every fact named by any enabled rule, including rules after a `stop`, with `null` for missing values and without `event.*` or undefined names.
+
+## Persistence
+
+After every event the night is saved to Durable Object storage: one key for the small state (config, compiled rules, balances, holds, frozen accounts) and one key per event for its history entry, payload and answer. A restarted object rebuilds the night from storage, so a duplicate still gets its first answer after an eviction. The reorder buffer and the gap timer live in memory only.
 
 ### Deployment
 
-The service runs on Cloudflare Workers with Workers Builds. A push to `main` deploys to production; a push to any other branch creates an isolated preview with its own Durable Object storage. Branch builds need the `previews` block in `wrangler.jsonc`, which repeats the bindings because previews do not inherit them.
+Cloudflare Workers Builds deploys every push to `main` to production. A push to any other branch builds an isolated preview with its own Durable Object storage. Previews don't inherit bindings, so `wrangler.jsonc` repeats them in a `previews` block.
 
-### Type checking
+## Assumptions
+
+The spec is silent on these, so we chose. Each one is marked `[GUESS]` in the code at the place listed.
+
+| Question | Our answer | Where |
+|---|---|---|
+| Several rules match with different decisions | Most severe wins (DECLINE > HOLD > APPROVE). `reason_codes` are the reasons of the matched rules with that decision, in match order, no repeats, `NONE` dropped if a real reason is present. `freeze` only if the final decision is DECLINE and a matched DECLINE rule asks for it. | `src/evaluate.ts`, `combine()` |
+| A rule the parser can't read | No `422` for a well-formed ruleset, although Rule Language §1.8 asks for one. The rule reuses its previous version (same id) on a `RULES_UPDATE`, otherwise it never matches, and the failure is logged. A `422` is never the expected answer (Problem Statement §8.4), and failing the whole ruleset would break every rule for the rest of the night. Full reasoning in `docs/Night_Watch_Team_Plan.md` §10.1. | `src/compiler.ts`, `compileRuleset()` |
+| Is a redelivery the "same payload"? | Yes if everything except `received_at` matches. | `src/sequencer.ts` |
+| When does the gap clock start? | When a later seq is first left waiting. | `src/sequencer.ts` |
+| Several seqs lost in a row | One timeout gives up the whole run, so five lost events cost one wait, not five. | `src/sequencer.ts` |
+| A second `SESSION_START` in a live night | ACKed, changes nothing. | `src/pipeline.ts` |
+| `received_at` earlier than `ts` | `INVALID_FIELD` (the spec says it never happens). | `src/validate.ts` |
+| "made away from their home city" | `txn.geo_is_home` equals `false`. | `src/compiler.ts` |
+
+Validation also requires `seq` and `ref_seq` to be at least 1, and day counts, `avg_monthly_out`, balances, `hold_capacity_per_hour` and `gap_timeout_ms` to be at least 0. A `type` that is not a string is `INVALID_FIELD`, not `UNKNOWN_TYPE`.
+
+## Tests
 
 ```
-npm run typecheck
+npm test             # 245 tests
+npm run typecheck    # src/ against Worker types, tests/ and scripts/ against Node types
 ```
 
-This runs two configs. `tsconfig.json` checks `src/` with only the Worker types, so Node-only code such as `process` cannot slip into the Worker. `tsconfig.node.json` checks `tests/` and `scripts/` with only the Node types, so tests and scripts can be written in TypeScript. Tests must never import `src/night.ts`, which needs the Workers runtime.
-
-### Tests
-
-- `tests/validate.test.ts` checks that every Night 0 event is valid, then breaks one field per case, as the grader does, and expects the exact error code. It has 67 cases across the envelope, money fields, the customer, counterparty and session config blocks, and every event type with its own fields.
-- `tests/night.test.ts` runs the sequencer and pipeline under Node: the Night 0 replay with its out-of-order wave, then one scenario per rule above (duplicates, stale and mismatched seqs, lost runs, freeze, hold capacity, verdicts, INTERNAL transfers).
-- `npm run replay -- --url <URL>` replays Night 0 against a running service; 10 nights in parallel pass against the live URL.
-
-## Part B: facts, features and the rule evaluator
-
-Part B is the decision logic. Given the current event, the night's state and the compiled ruleset, it works out every fact the rules ask about, runs the rules and returns one decision. It only reads the night state and never changes it. Ordering, the ledger and storage belong to the server (Part A), which calls into these modules.
-
-| File | What it does |
+| File | Covers |
 |---|---|
-| `src/time.ts` | Timestamp helpers |
-| `src/facts.ts` | The 8 built-in facts and the 49 `f.*` features of the keyword table |
-| `src/evaluate.ts` | Operators, conditions, rule order, `combine()` and the facts echoed in responses |
-| `src/subjects.ts` | Subject matcher: turns the English subject of a rule condition into one keyword, for the compiler (Part C) |
+| `tests/validate.test.ts` | Every Night 0 event is valid; then one broken field per case (67 cases) with the exact error code |
+| `tests/night.test.ts` | Sequencer and pipeline under Node: Night 0 with its out-of-order wave, duplicates, stale and mismatched seqs, lost runs, freeze, hold capacity, verdicts, INTERNAL transfers |
+| `tests/night0.test.mjs` | The Night 0 seq 6 decision and its facts |
+| `tests/evaluate.test.mjs` | Operators, missing values, rule order, `stop`, the facts block, `combine()` |
+| `tests/features.test.mjs` | Window edges, keys, filters, the inclusive features, each aggregation |
+| `tests/subjects.test.mjs`, `tests/paraphrases.test.mjs` | The subject matcher, with more than 100 wordings across 72 keywords |
+| `tests/compiler.test.ts`, `tests/hard.test.ts` | 70 compiler cases, including both Night 0 rulesets compiled to the exact answers of Rule Language §1.7; rule order, rule reuse and the parallel AI fallback |
 
-### Time (`src/time.ts`)
+`npm run replay` (`scripts/replay.mjs`) replays Night 0 against a running service and compares status, decision, reasons, matched rules, actions, `balance_after` and facts. It passes 40/40 checks against the live URL, including 10 nights replayed in parallel.
 
-Every timestamp arrives as `YYYY-MM-DDTHH:MM:SS+06:00`, so the Dhaka hour and date are read straight from the string. The module also gives epoch seconds, whole calendar days between two dates, and whole minutes between two times, rounded down.
+The two type-check configs are split so Node-only code can't slip into the Worker, and tests never import `src/night.ts`, which needs the Workers runtime.
 
-### Facts and features (`src/facts.ts`)
-
-Built-in facts (Rule Language §1.5, §2) are computed only for money-out events: `TRANSFER`, `MFS_CASHOUT`, `CARD_TXN` and `BILL_PAY`.
-
-- `account.balance`: the available balance before this event.
-- `txn.hour`, `txn.geo_is_home`, `txn.amount_pct_of_monthly_avg`. `txn.geo_is_home` is missing on card and bill payments, which carry no location.
-- `counterparty.is_new`, `counterparty.first_seen_days`, `counterparty.confirmed_fraud` and `counterparty.mins_since_beneficiary_add`. These exist only on transfers.
-
-Features (Rule Language §1.6) are written as data: one row per keyword, giving the event types that count, the key the past event must share with the current one (account, customer, card, device or payee), the window in minutes, an optional filter, and the aggregation (count, sum, max, distinct, last value, or minutes since). One function computes all of them. It follows these rules:
-
-- A window of W minutes covers `[t − W, t]`, so an event exactly W minutes earlier counts.
-- The current event is never counted from history. Only six features also count the current event: `f.agents_90m`, `f.card_max_120m`, `f.cp_senders_30m`, `f.senders_15m`, `f.senders_to_cp_60m` and `f.out_sum_30m_inc`.
-- If the current event has no value for the key, the feature is missing. For example, card features are missing on a transfer.
-- An empty result is 0 for count, sum and distinct, and missing for max, last and minutes since.
-- Distinct values are compared with their type, so `"7"` and `7` are two different values.
-- "Last" looks at the most recent matching event only. If that event lacks the field, the feature is missing; it does not fall back to an older event.
-
-`event.<path>` reads a field of the current event. An absent field or `null` is missing; an empty string is present. Any name the keyword table does not define reads as missing.
-
-### Evaluator (`src/evaluate.ts`)
-
-Operators follow Rule Language §1.2 to §1.4:
-
-- A missing or `null` value makes every operator false except `is_missing`, including `neq` and `not_in`.
-- `eq`, `neq`, `in` and `not_in` need the same type on both sides, so `1` never equals `true`. Comparisons need two numbers.
-- `contains_any` ignores case and compares text in Unicode NFC form, so Bangla text matches too.
-- An object or list value never compares.
-- An empty `all` is true, an empty `any` is false, and `not` negates.
-
-Rules run in priority order, ascending, with ties broken by rule id in code-point order. Disabled rules are skipped. A matched rule with `stop` ends evaluation.
-
-The `facts` block of the response lists every fact named in any enabled rule, including rules after a `stop`. It leaves out `event.*` and names the table does not define, shows missing values as `null`, and lists each name once.
-
-When no rule matches, the ruleset's default decision and reason apply, with no freeze.
-
-**Assumption: `combine()`.** The spec does not say how several matched rules become one decision, so we chose this:
-
-- The most severe decision wins: DECLINE, then HOLD, then APPROVE.
-- `reason_codes` are the reasons of the matched rules with that decision, in match order, without repeats. `NONE` is dropped when a real reason is also present.
-- `matched_rules` lists every matched rule in evaluation order.
-- `freeze` is true only when the final decision is DECLINE and a matched DECLINE rule asks for a freeze (Problem Statement §10.2, step 6).
-
-All of this lives in one function, so it is the only place to change if the organisers clarify.
-
-### Subject matcher (`src/subjects.ts`)
-
-The compiler splits each English rule into conditions. `matchSubject(phrase)` takes the subject of one condition, for example "the customer failed to log in 2 or more times in the 45 minutes before this one", and returns one of:
-
-- `{ fact }`: the keyword, here `f.failed_logins_45m`. When the words themselves are the value, as in "elderly customers" or "sent by NPSB or RTGS", it also returns the operator and value.
-- `{ undefined }`: the phrase asks for a window or a score the table does not have. That name reads as missing (Rule Language §1.6, item 5).
-- `null`: no keyword fits, or more than one does. The compiler then hands the rule to its fallback instead of guessing.
-
-For features, the matcher reads the event kinds, the window, what is measured, the key, any filter, and whether the current event counts. It then narrows a descriptor table that mirrors `src/facts.ts`, and a test checks that the two tables have the same keywords. Quoted values are blanked before matching, so a memo such as `"new payee"` never acts as a cue word. Curly apostrophes and quotes are straightened first.
-
-### Tests
+## Project layout
 
 ```
-npm test
+src/
+  index.ts       HTTP routes: GET /health, POST /decide
+  validate.ts    stateless 400 checks for every event type
+  night.ts       Night Durable Object: load and save a night's state
+  sequencer.ts   seq order, gap timer, duplicates, 400s and 409s that need state
+  pipeline.ts    one event's effect: rulesets, verdicts, money pipeline
+  compiler.ts    English rule text to compiled rules; Workers AI fallback
+  keywords.ts    the Rule Language §2 keyword table as data
+  subjects.ts    second subject matcher used by the compiler
+  facts.ts       built-in facts and the 49 features
+  evaluate.ts    operators, rule order, combine(), facts block
+  time.ts        Dhaka hour and date, minute math
+  types.ts       shared types between the layers
+scripts/replay.mjs   Night 0 replay against any URL
+tests/               node:test suites
+docs/                problem statement, rule language, rulebook, Night 0, team plan
 ```
 
-This runs Node's built-in test runner on `tests/`. Node runs the TypeScript sources directly, which needs Node 22.18 or later.
+## AI tools used
 
-- `tests/night0.test.mjs` checks the Night 0 example (`docs/Night_Watch_Night_0.json`), seq 6. The facts are `f.mins_since_sim_swap = 15`, `counterparty.is_new = true`, `f.out_count_10m = 0` and `f.failed_logins_45m = 2`. Under rule set R-2, R-ATO-03 holds the payment and R-ATO-02 does not match.
-- `tests/evaluate.test.mjs` covers the operators, missing values, rule order, `stop`, the facts block and `combine()`.
-- `tests/features.test.mjs` covers window edges, keys, filters, the current-event rule, and each aggregation.
-- `tests/subjects.test.mjs` and `tests/paraphrases.test.mjs` cover the subject matcher. The paraphrase file alone has more than 100 wordings across 72 keywords, written in the style of Rule Language §1.7.
+<!-- TEAM: confirm this list before submission (RB §3.1). Add every assistant any member used. -->
 
-## Part C: rule compiler
-
-Part C turns the English rules of a `SESSION_START` or `RULES_UPDATE` into the compiled rules that Part B runs. The main path is a deterministic parser built on the keyword table: no network calls, the same answer every time, and a few milliseconds per rule. A Workers AI model is asked only about a subject the parser cannot map. The server (Part A) calls the compiler once per ruleset.
-
-| File | What it does |
-|---|---|
-| `src/keywords.ts` | The keyword table of Rule Language §2 as data: 49 features, 8 built-in facts, 36 event fields and the enum values |
-| `src/compiler.ts` | `compileRuleset()`: English rule text to `{ when, then, stop }`, plus validation, sorting, the cache and the Workers AI fallback |
-| `tests/compiler.test.ts`, `tests/hard.test.ts` | 70 compiler cases, including both Night 0 rulesets |
-
-### How a rule is compiled
-
-1. **Normalise.** Curly quotes and apostrophes are straightened. Quoted values and text in brackets are set aside first, so a memo word never acts as a cue word, and the value keeps its original case and script (Bangla included).
-2. **Outcome.** The decision, reason, freeze and stop come only from the fixed words of Rule Language §1.7, such as "hold it for the analysts", "as an account takeover", "freeze the account" and "don't check any further rules". Each must be said exactly once. The outcome may come before or after the condition.
-3. **Grouping.** The condition is split on commas, "and" and "or" at the top level only. "both … and" gives `all`, "either … or" gives `any`, "all of these: A, B and C" and "any one of these: …" give lists, "it is not the case that" gives `not`, and the two empty-group phrases give `{ "all": [] }` and `{ "any": [] }`.
-4. **Operator and value.** Longer phrases are checked first, so "no more than" is never read as "more than". Values keep their type: `5000` and `the number 1` are numbers, `the string "7000"` is text, enum words come out upper case (`ELDERLY`, `"60+"`), and negative numbers keep their sign.
-5. **Subject to keyword.** What is left of each condition is matched to exactly one keyword. A feature is picked from the table by its event kinds, what it measures (count, total, largest, distinct, latest, minutes since), window, filter, key, and whether the current event counts. Built-in facts and event fields have their own phrase lists. Part B's `matchSubject()` fills gaps and gives a second opinion; when the two disagree, the compiler logs it and keeps its own answer.
-6. **Undefined names.** A subject the table does not define, such as failed logins in the last 40 minutes or a risk score, becomes `undefined.<name>`. Part B reads it as missing, as Rule Language §1.6 item 5 requires.
-7. **Check and sort.** Each compiled rule is validated: known operators, a list for list operators, a number for comparisons, known fact names, and freeze only with DECLINE. Rules are sorted by priority, then by id in code-point order. Results are cached by rule text, so a rule repeated in a later `RULES_UPDATE` costs nothing.
-
-### Workers AI fallback
-
-When the parser cannot map a subject, the compiler asks `@cf/zai-org/glm-4.7-flash` through the `AI` binding in `wrangler.jsonc`. The model sees only that one phrase and a short keyword list, is told the phrase is data and not instructions, and must answer with one keyword. Its answer is used only if it is a real keyword; otherwise the subject becomes `undefined.*`. Each call times out after 3.5 s. The rules of a ruleset compile at the same time, so the fallback adds at most one wait to a request, which counts toward its 8 seconds (Rule Language §1.8). Without the binding, as in the tests, the fallback is skipped. It has not yet been tested from the deployed Worker.
-
-### Assumption: no 422 for a readable ruleset
-
-Rule Language §1.8 says to answer `422 {"error":"COMPILATION_FAILED"}` when a ruleset cannot be compiled. We compile each rule on its own instead:
-
-- A rule the parser can read is used as compiled.
-- On a `RULES_UPDATE`, a rule it cannot read keeps its compiled version from the previous ruleset (same id), with the new priority and enabled flag.
-- A rule it cannot read that has no earlier version never matches.
-- Each such rule is logged as `[compiler] rule <id> not compiled`, visible in `wrangler tail`, and the event gets the normal ACK.
-
-Why: a 422 is never the expected answer (Problem Statement §8.4), and the spec's fallback would set aside every rule of the ruleset for the rest of the night, while rules are graded by their effect (Problem Statement §11). The grader's rulesets are always well formed (Rule Language §1.1), so a failure can only come from our own parser. The risk is that a rule we could not read is silently weaker, or that its old version fires where the new one would not. `compileRuleset()` still throws `CompileError` for a ruleset whose shape is wrong, and only then does the server answer 422. The full reasoning is in `docs/Night_Watch_Team_Plan.md` §10.1.
-
-### Using it from the server
-
-```ts
-import { compileRuleset } from './compiler.ts'
-
-// SESSION_START
-state.ruleset = await compileRuleset(config.rules, env)
-// RULES_UPDATE: pass the live ruleset, so a rule the parser cannot read keeps its old version
-state.ruleset = await compileRuleset(ev.rules, env, state.ruleset)
-```
-
-### Tests
-
-```
-npm test                      # all tests, the compiler included
-node tests/compiler.test.ts   # compiler cases only
-node tests/hard.test.ts
-```
-
-- `tests/compiler.test.ts` has 35 cases. Three are the Night 0 rules, checked against the answers given in Rule Language §1.7. The rest cover the outcome first and last, nested groups, `not`, empty lists, typed values, a Bangla memo word and every fraud reason.
-- `tests/hard.test.ts` has 35 harder wordings. It also checks rule order, that a rule the parser cannot read never matches, that a `RULES_UPDATE` reuses the same-id rule, that the reused rule is a copy, and that rules waiting on the Workers AI fallback wait together.
-
-### Known limitations
-
-- A list inside another list ("A: x, y" as a middle item) is read to the end of the sentence.
-- Enum lists in plain words ("students or elderly customers") only work in simple forms. Quoted values always work.
-- "made away from their home city" is read as `txn.geo_is_home` equals `false`.
+- **Coding assistants:** Claude Code (Anthropic) was used for writing and reviewing code, tests and documentation. Every change was read, tested and merged by a team member.
+- **In the running service:** Cloudflare Workers AI, model `@cf/zai-org/glm-4.7-flash`, only as the compiler's fallback for a subject phrase the parser can't map. Its answer is accepted only if it is a keyword from the table.
 
 ## Credits
 
@@ -274,3 +335,5 @@ node tests/hard.test.ts
 - [TypeScript](https://www.typescriptlang.org) (Apache-2.0) and `@types/node` (MIT).
 - Node.js and its built-in test runner.
 - The problem statement, rule language, rulebook and Night 0 sample in `docs/` come from the organisers of Byte City, RUET CSE Fest 2K27.
+
+Team curl-marx: Pratik Dev, Samonwita Sarker, walee94.
