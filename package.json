@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "wrangler dev",
     "typecheck": "tsc",
+    "test": "node --test tests/",
     "deploy": "wrangler deploy"
   },
   "dependencies": {
