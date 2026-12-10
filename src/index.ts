@@ -1,4 +1,5 @@
 import { Hono } from 'hono'
+import { isObject, validate } from './validate.ts'
 export { Night } from './night.ts'
 
 const app = new Hono<{ Bindings: Env }>()
@@ -13,15 +14,14 @@ app.post('/decide', async (c) => {
   } catch {
     return c.json({ error: 'MALFORMED_JSON' }, 400)
   }
-  if (typeof ev !== 'object' || ev === null || Array.isArray(ev)) return c.json({ error: 'MALFORMED_JSON' }, 400)
+  if (!isObject(ev)) return c.json({ error: 'MALFORMED_JSON' }, 400)
 
-  const sid = (ev as Record<string, unknown>).session_id
-  // Checked here because idFromName needs a string; the rest of validation belongs in validate.ts (plan §4.1)
-  if (sid === undefined || sid === null) return c.json({ error: 'MISSING_FIELD' }, 400)
-  if (typeof sid !== 'string') return c.json({ error: 'INVALID_FIELD' }, 400)
+  // 400s change no state, so they are answered before the night is touched (PS §8.4)
+  const err = validate(ev)
+  if (err) return c.json({ error: err }, 400)
 
-  const night = c.env.NIGHT.get(c.env.NIGHT.idFromName(sid))
-  const r = await night.decide(ev as Record<string, unknown>)
+  const night = c.env.NIGHT.get(c.env.NIGHT.idFromName(String(ev.session_id)))
+  const r = await night.decide(ev)
   return c.json(r.body as object, r.status as 200)
 })
 

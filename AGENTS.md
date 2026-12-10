@@ -30,6 +30,10 @@
 
 - Keep everything type-safe. Avoid untyped escape hatches.
 - Keep files short and focused, one responsibility each.
+- Keep every file under about 300 lines. When a file grows past that, or starts doing two jobs, split it before adding more.
+- Split by responsibility, not by size alone: a reader should guess what a file holds from its name.
+- When one module needs several files, give it a folder named after the module, with an `index.ts` that exports its public surface, for example `src/compiler/index.ts`.
+- Keep data tables (keyword lists, feature descriptors, shapes) in their own file, apart from the logic that reads them.
 - Don't repeat logic or type declarations. Reuse the shared contract and helpers.
 - Match the existing style and naming of the file you're editing.
 - Comment only the why the code can't show, in one line.
