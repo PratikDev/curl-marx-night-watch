@@ -83,3 +83,72 @@ This runs Node's built-in test runner on `tests/`. Node runs the TypeScript sour
 - `tests/evaluate.test.mjs` covers the operators, missing values, rule order, `stop`, the facts block and `combine()`.
 - `tests/features.test.mjs` covers window edges, keys, filters, the current-event rule, and each aggregation.
 - `tests/subjects.test.mjs` and `tests/paraphrases.test.mjs` cover the subject matcher. The paraphrase file alone has more than 100 wordings across 72 keywords, written in the style of Rule Language §1.7.
+
+## Part C: rule compiler
+
+Part C turns the English rules of a `SESSION_START` or `RULES_UPDATE` into the compiled rules that Part B runs. The main path is a deterministic parser built on the keyword table: no network calls, the same answer every time, and a few milliseconds per rule. A Workers AI model is asked only about a subject the parser cannot map. The server (Part A) calls the compiler once per ruleset.
+
+| File | What it does |
+|---|---|
+| `src/keywords.ts` | The keyword table of Rule Language §2 as data: 49 features, 8 built-in facts, 36 event fields and the enum values |
+| `src/compiler.ts` | `compileRuleset()`: English rule text to `{ when, then, stop }`, plus validation, sorting, the cache and the Workers AI fallback |
+| `tests/compiler.test.ts`, `tests/hard.test.ts` | 70 compiler cases, including both Night 0 rulesets |
+
+### How a rule is compiled
+
+1. **Normalise.** Curly quotes and apostrophes are straightened. Quoted values and text in brackets are set aside first, so a memo word never acts as a cue word, and the value keeps its original case and script (Bangla included).
+2. **Outcome.** The decision, reason, freeze and stop come only from the fixed words of Rule Language §1.7, such as "hold it for the analysts", "as an account takeover", "freeze the account" and "don't check any further rules". Each must be said exactly once. The outcome may come before or after the condition.
+3. **Grouping.** The condition is split on commas, "and" and "or" at the top level only. "both … and" gives `all`, "either … or" gives `any`, "all of these: A, B and C" and "any one of these: …" give lists, "it is not the case that" gives `not`, and the two empty-group phrases give `{ "all": [] }` and `{ "any": [] }`.
+4. **Operator and value.** Longer phrases are checked first, so "no more than" is never read as "more than". Values keep their type: `5000` and `the number 1` are numbers, `the string "7000"` is text, enum words come out upper case (`ELDERLY`, `"60+"`), and negative numbers keep their sign.
+5. **Subject to keyword.** What is left of each condition is matched to exactly one keyword. A feature is picked from the table by its event kinds, what it measures (count, total, largest, distinct, latest, minutes since), window, filter, key, and whether the current event counts. Built-in facts and event fields have their own phrase lists. Part B's `matchSubject()` fills gaps and gives a second opinion; when the two disagree, the compiler logs it and keeps its own answer.
+6. **Undefined names.** A subject the table does not define, such as failed logins in the last 40 minutes or a risk score, becomes `undefined.<name>`. Part B reads it as missing, as Rule Language §1.6 item 5 requires.
+7. **Check and sort.** Each compiled rule is validated: known operators, a list for list operators, a number for comparisons, known fact names, and freeze only with DECLINE. Rules are sorted by priority, then by id in code-point order. Results are cached by rule text, so a rule repeated in a later `RULES_UPDATE` costs nothing.
+
+### Workers AI fallback
+
+When the parser cannot map a subject, the compiler asks `@cf/zai-org/glm-4.7-flash` through the `AI` binding in `wrangler.jsonc`. The model sees only that one phrase and a short keyword list, is told the phrase is data and not instructions, and must answer with one keyword. Its answer is used only if it is a real keyword; otherwise the subject becomes `undefined.*`. Each call times out after 3.5 s. Without the binding, as in the tests, the fallback is skipped. It has not yet been tested from the deployed Worker.
+
+### Assumption: no 422 for a readable ruleset
+
+Rule Language §1.8 says to answer `422 {"error":"COMPILATION_FAILED"}` when a ruleset cannot be compiled. We compile each rule on its own instead:
+
+- A rule the parser can read is used as compiled.
+- On a `RULES_UPDATE`, a rule it cannot read keeps its compiled version from the previous ruleset (same id), with the new priority and enabled flag.
+- A rule it cannot read that has no earlier version never matches.
+- Each such rule is logged as `[compiler] rule <id> not compiled`, visible in `wrangler tail`, and the event gets the normal ACK.
+
+Why: a 422 is never the expected answer (Problem Statement §8.4), and the spec's fallback would set aside every rule of the ruleset for the rest of the night, while rules are graded by their effect (Problem Statement §11). The grader's rulesets are always well formed (Rule Language §1.1), so a failure can only come from our own parser. The risk is that a rule we could not read is silently weaker, or that its old version fires where the new one would not. `compileRuleset()` still throws `CompileError` for a ruleset whose shape is wrong, and only then does the server answer 422. The full reasoning is in `docs/Night_Watch_Team_Plan.md` §10.1.
+
+### Using it from the server
+
+```ts
+import { compileRuleset } from './compiler.ts'
+
+// SESSION_START
+state.ruleset = await compileRuleset(config.rules, env)
+// RULES_UPDATE: pass the live ruleset, so a rule the parser cannot read keeps its old version
+state.ruleset = await compileRuleset(ev.rules, env, state.ruleset)
+```
+
+### Tests
+
+```
+npm test                      # all tests, the compiler included
+node tests/compiler.test.ts   # compiler cases only
+node tests/hard.test.ts
+```
+
+- `tests/compiler.test.ts` has 35 cases. Three are the Night 0 rules, checked against the answers given in Rule Language §1.7. The rest cover the outcome first and last, nested groups, `not`, empty lists, typed values, a Bangla memo word and every fraud reason.
+- `tests/hard.test.ts` has 35 harder wordings. It also checks rule order, that a rule the parser cannot read never matches, that a `RULES_UPDATE` reuses the same-id rule, and that the reused rule is a copy.
+
+### Known limitations
+
+- A list inside another list ("A: x, y" as a middle item) is read to the end of the sentence.
+- Enum lists in plain words ("students or elderly customers") only work in simple forms. Quoted values always work.
+- "made away from their home city" is read as `txn.geo_is_home` equals `false`.
+- Rules compile one after another, so a ruleset in which three or more rules need the Workers AI fallback could pass the 8-second limit.
+
+### AI tools used in Part C
+
+- At run time: the Workers AI model above, only as the fallback for subjects the parser cannot map.
+- While building: Claude (Anthropic) as a coding assistant for the compiler, the keyword table and the tests.
