@@ -302,7 +302,7 @@ bal = balances[account_id]
 - On DO construction, inside `this.ctx.blockConcurrencyWhile(...)`: load `s` and `storage.list({ prefix: 'e:' })`, then rebuild `history`, `responses` and `payloads`.
 - The buffer, promises and timer are in-memory only, which is fine.
 
-**Done (branch `part-a/night`):** §4.2 to §4.6 are implemented, split by the AGENTS.md size rule into `src/night.ts` (DO and storage), `src/sequencer.ts` (§4.2, §4.3) and `src/pipeline.ts` (§4.4, §4.5). The sequencer and pipeline have no Workers imports, so `tests/night.test.ts` runs them under Node: the Night 0 replay with its out-of-order wave, and one scenario per rule above. `npm run replay` passes 40/40 against `wrangler dev`, and a night reloads correctly after a restart. Guesses, each marked `[GUESS]` in the code:
+**Done (#8):** §4.2 to §4.6 are implemented, split by the AGENTS.md size rule into `src/night.ts` (DO and storage), `src/sequencer.ts` (§4.2, §4.3) and `src/pipeline.ts` (§4.4, §4.5). The sequencer and pipeline have no Workers imports, so `tests/night.test.ts` runs them under Node: the Night 0 replay with its out-of-order wave, and one scenario per rule above. `npm run replay` passes 40/40 against `wrangler dev`, and a night reloads correctly after a restart. Guesses, each marked `[GUESS]` in the code:
 - `received_at` is left out when comparing duplicate payloads (§4.2).
 - The gap clock starts when a later seq is first left waiting (§4.3).
 - A second SESSION_START in a live night is only ACKed and changes nothing.
@@ -666,46 +666,46 @@ This deliberately breaks the letter of RL §1.8. Where the spec says "answer 422
 
 Owner letters match section 1. **Update the Status column in every PR.** "done (#n)" means merged into `main` by PR #n; "done (branch)" means done on that branch, not merged yet; "partial" says what is still missing; blank means not started.
 
-**Progress (main at `ab357e3` plus branch `part-a/night`):** 53 of 56 done, 2 partial, 1 not started.
+**Progress (main at `1892a47`):** 53 of 56 done, 3 partial, 0 not started.
 
 **Checked by C before marking (PR #6):** A's rows 1 to 3 by reading `src/index.ts` and `src/night.ts`. B's "done (#1)" rows (36 to 46 and 50) against their named tests in `tests/evaluate.test.mjs`, `tests/features.test.mjs` and `tests/night0.test.mjs`, which all pass in `npm test` at `9443cda`. B's partial rows (24, 26, 48) are kept exactly as B wrote them on `main`. Nothing of A's or B's is marked done without one of these checks.
 
 | # | Spec item | Ref | Owner | File | Status |
 |---|---|---|---|---|---|
 | 1 | `GET /health` returns 200 `{"status":"ok"}` | PS §5 | A | index.ts | done (first commit) |
-| 2 | `POST /decide` for every type | PS §5 | A | index.ts | done (part-a/night): every type goes through the DO pipeline |
+| 2 | `POST /decide` for every type | PS §5 | A | index.ts | done (#8): every type goes through the DO pipeline |
 | 3 | 400 MALFORMED_JSON (bad JSON or not an object) | PS §8.4 | A | index.ts | done (#4) |
 | 4 | 400 MISSING_FIELD (absent or null; memo and first_seen exceptions) | PS §7.3, §7.6, §8.4 | A | validate.ts | done (#7) |
 | 5 | 400 INVALID_FIELD (types, enums, amount > 0 integer, timestamp format) | PS §7.2, §7.4, §8.4 | A | validate.ts | done (#7) |
 | 6 | 400 UNKNOWN_TYPE | PS §8.4 | A | validate.ts | done (#7) |
-| 7 | 400 UNKNOWN_SESSION | PS §8.4 | A | night.ts | done (part-a/night) |
-| 8 | 400 UNKNOWN_ACCOUNT (account_id; INTERNAL counterparty) | PS §8.4 | A | night.ts | done (part-a/night) |
-| 9 | 400 changes no state and does not take the seq's turn | PS §8.4 | A | night.ts | done (#7, part-a/night): stateless 400s before the DO; UNKNOWN_SESSION and UNKNOWN_ACCOUNT are never buffered or stored |
-| 10 | 409 PAYLOAD_MISMATCH | PS §8.4 | A | night.ts | done (part-a/night) |
-| 11 | 409 STALE_SEQ | PS §8.4 | A | night.ts | done (part-a/night) |
-| 12 | 422 COMPILATION_FAILED takes its turn; duplicates repeat it | RL §1.8 | A + C | night.ts, compiler.ts | done, deviation (see §10.1): no 422 for a well-formed ruleset (#6); a thrown CompileError gets 422, takes its turn and is repeated to duplicates (part-a/night) |
-| 13 | Failed SESSION_START: default-only ruleset; failed RULES_UPDATE: keep previous | RL §1.8 | A | night.ts | done, deviation (see §10.1): rule by rule in the compiler (#6); on CompileError, SESSION_START keeps default-only rules and RULES_UPDATE keeps the previous ruleset (part-a/night) |
-| 14 | Duplicate returns the first response exactly, even after rule changes | PS §6 | A | night.ts | done (part-a/night): responses stored by seq, also after a DO reload (tested with a restart) |
-| 15 | Reorder buffer, process in seq order | PS §6 | A | night.ts | done (part-a/night) |
-| 16 | Gap timeout from `config.gap_timeout_ms`, give up missing seq | PS §6.2, §7.7 | A | night.ts | done (part-a/night) |
-| 17 | Answer every request within 8 s, including buffered ones | PS §6.2, §12 | A + C | night.ts, compiler.ts | partial: processing is fast (Night 0 slowest 50 ms locally, part-a/night); AI fallback calls time out at 3.5 s, but rules compile one after another (§6.0) |
-| 18 | Nights isolated, several in parallel | PS §6 | A | night.ts (one DO each) | done (part-a/night): one DO per session_id |
-| 19 | Serial processing inside a night (no interleaving during awaits) | PS §3 "money is real" | A | night.ts | done (part-a/night): one event at a time, even across awaits |
-| 20 | Plain ACK body for all non-money events | PS §8.2 | A | night.ts | done (part-a/night) |
-| 21 | Money in: credit, APPROVE ["NONE"], even if frozen | PS §10.1, §10.2 step 1 | A | night.ts | done (part-a/night) |
-| 22 | Step 2 ACCOUNT_FROZEN | PS §10.2 | A | night.ts | done (part-a/night) |
-| 23 | Step 3 INSUFFICIENT_FUNDS (strictly lower) | PS §10.2 | A | night.ts | done (part-a/night) |
-| 24 | Step 4 rule engine | PS §10.2, RL §1 | B | evaluate.ts | done (#1, part-a/night): night.ts calls evaluate() at step 4 |
-| 25 | Step 5 hold capacity per Dhaka hour of ts; final HOLDs only; never comes back | PS §10.2, §10.3 | A | night.ts | done (part-a/night) |
-| 26 | Step 6 FREEZE action and freeze for the rest of the night | PS §10.2, §10.5 | A + B | night.ts, evaluate.ts | done (#1, part-a/night): FREEZE action and frozen state for the rest of the night |
-| 27 | Step 7 apply money, balance_after, store | PS §10.2 | A | night.ts | done (part-a/night) |
-| 28 | APPROVE debits, HOLD reserves, DECLINE nothing | PS §10.1 | A | night.ts | done (part-a/night) |
-| 29 | INTERNAL: credit receiver on approve, or on LEGIT for a hold | PS §10.1, §10.4 | A | night.ts | done (part-a/night) |
-| 30 | Verdicts: FRAUD releases, LEGIT captures, every other case no effect | PS §10.4 | A | night.ts | done (part-a/night) |
-| 31 | FRAUD on a TRANSFER marks the payee confirmed fraud | PS §10.4 | A | night.ts | done (part-a/night) |
-| 32 | `explanation` on every money event | PS §8.2 | A | night.ts | done (part-a/night) |
-| 33 | Enum values exact, upper case | PS §8.2 | all | all | done: compiler emits exact enum values (#6); every response body is built from fixed upper-case values (part-a/night) |
-| 34 | Ruleset in force = SESSION_START or latest RULES_UPDATE before the event | RL §1 | A | night.ts | done (part-a/night) |
+| 7 | 400 UNKNOWN_SESSION | PS §8.4 | A | night.ts | done (#8) |
+| 8 | 400 UNKNOWN_ACCOUNT (account_id; INTERNAL counterparty) | PS §8.4 | A | night.ts | done (#8) |
+| 9 | 400 changes no state and does not take the seq's turn | PS §8.4 | A | night.ts | done (#7, #8): stateless 400s before the DO; UNKNOWN_SESSION and UNKNOWN_ACCOUNT are never buffered or stored |
+| 10 | 409 PAYLOAD_MISMATCH | PS §8.4 | A | night.ts | done (#8) |
+| 11 | 409 STALE_SEQ | PS §8.4 | A | night.ts | done (#8) |
+| 12 | 422 COMPILATION_FAILED takes its turn; duplicates repeat it | RL §1.8 | A + C | night.ts, compiler.ts | done, deviation (see §10.1): no 422 for a well-formed ruleset (#6); a thrown CompileError gets 422, takes its turn and is repeated to duplicates (#8) |
+| 13 | Failed SESSION_START: default-only ruleset; failed RULES_UPDATE: keep previous | RL §1.8 | A | night.ts | done, deviation (see §10.1): rule by rule in the compiler (#6); on CompileError, SESSION_START keeps default-only rules and RULES_UPDATE keeps the previous ruleset (#8) |
+| 14 | Duplicate returns the first response exactly, even after rule changes | PS §6 | A | night.ts | done (#8): responses stored by seq, also after a DO reload (tested with a restart) |
+| 15 | Reorder buffer, process in seq order | PS §6 | A | night.ts | done (#8) |
+| 16 | Gap timeout from `config.gap_timeout_ms`, give up missing seq | PS §6.2, §7.7 | A | night.ts | done (#8) |
+| 17 | Answer every request within 8 s, including buffered ones | PS §6.2, §12 | A + C | night.ts, compiler.ts | partial: processing is fast (Night 0 slowest 50 ms locally, #8); AI fallback calls time out at 3.5 s, but rules compile one after another (§6.0) |
+| 18 | Nights isolated, several in parallel | PS §6 | A | night.ts (one DO each) | done (#8): one DO per session_id |
+| 19 | Serial processing inside a night (no interleaving during awaits) | PS §3 "money is real" | A | night.ts | done (#8): one event at a time, even across awaits |
+| 20 | Plain ACK body for all non-money events | PS §8.2 | A | night.ts | done (#8) |
+| 21 | Money in: credit, APPROVE ["NONE"], even if frozen | PS §10.1, §10.2 step 1 | A | night.ts | done (#8) |
+| 22 | Step 2 ACCOUNT_FROZEN | PS §10.2 | A | night.ts | done (#8) |
+| 23 | Step 3 INSUFFICIENT_FUNDS (strictly lower) | PS §10.2 | A | night.ts | done (#8) |
+| 24 | Step 4 rule engine | PS §10.2, RL §1 | B | evaluate.ts | done (#1, #8): night.ts calls evaluate() at step 4 |
+| 25 | Step 5 hold capacity per Dhaka hour of ts; final HOLDs only; never comes back | PS §10.2, §10.3 | A | night.ts | done (#8) |
+| 26 | Step 6 FREEZE action and freeze for the rest of the night | PS §10.2, §10.5 | A + B | night.ts, evaluate.ts | done (#1, #8): FREEZE action and frozen state for the rest of the night |
+| 27 | Step 7 apply money, balance_after, store | PS §10.2 | A | night.ts | done (#8) |
+| 28 | APPROVE debits, HOLD reserves, DECLINE nothing | PS §10.1 | A | night.ts | done (#8) |
+| 29 | INTERNAL: credit receiver on approve, or on LEGIT for a hold | PS §10.1, §10.4 | A | night.ts | done (#8) |
+| 30 | Verdicts: FRAUD releases, LEGIT captures, every other case no effect | PS §10.4 | A | night.ts | done (#8) |
+| 31 | FRAUD on a TRANSFER marks the payee confirmed fraud | PS §10.4 | A | night.ts | done (#8) |
+| 32 | `explanation` on every money event | PS §8.2 | A | night.ts | done (#8) |
+| 33 | Enum values exact, upper case | PS §8.2 | all | all | done: compiler emits exact enum values (#6); every response body is built from fixed upper-case values (#8) |
+| 34 | Ruleset in force = SESSION_START or latest RULES_UPDATE before the event | RL §1 | A | night.ts | done (#8) |
 | 35 | Priority ascending, tie by id; skip disabled; stop semantics | RL §1.2 | B (sort in C) | evaluate.ts, compiler.ts | done: evaluate.ts (#1); compiler sorts by priority, then id in code-point order (#6, tested) |
 | 36 | Default when nothing matches | RL §1.2 | B | evaluate.ts | done (#1) |
 | 37 | Combining several matched rules (decided guess, section 5.5) | not in spec | B | evaluate.ts `combine()` | done (#1) |
@@ -719,12 +719,12 @@ Owner letters match section 1. **Update the Status column in every PR.** "done (
 | 45 | Key missing on current event means feature missing | RL §1.6 item 3 | B | facts.ts | done (#1) |
 | 46 | Window [t − W, t] inclusive; minutes rounded down | RL §1.6 item 4 | B | facts.ts, time.ts | done (#1) |
 | 47 | Undefined names read as missing, never computed | RL §1.6 item 5 | B + C | facts.ts, compiler.ts | done: facts.ts and subject matcher (#1); compiler emits `undefined.*` (#6, tested) |
-| 48 | Features only for events reaching step 4 | RL §1.6 item 6 | B | evaluate.ts | done (#1, part-a/night): evaluate() runs only for money-out events that pass steps 2 and 3 |
-| 49 | History = all valid non-duplicate processed events, any decision | RL §1.6 item 1 | A | night.ts | done (part-a/night) |
+| 48 | Features only for events reaching step 4 | RL §1.6 item 6 | B | evaluate.ts | done (#1, #8): evaluate() runs only for money-out events that pass steps 2 and 3 |
+| 49 | History = all valid non-duplicate processed events, any decision | RL §1.6 item 1 | A | night.ts | done (#8) |
 | 50 | `facts` = every fact read by every enabled rule, null for missing, no event.*, no disabled rules | PS §8.2 | B | evaluate.ts | done (#1) |
 | 51 | Compile English using keyword table and §1.7 conventions | RL §1.7, §2 | C (+B for matcher) | compiler.ts, keywords.ts | done (#6): compiler.ts and keywords.ts, with B's subject matcher (#1, #3) as second opinion; known gaps in §6.0; AI fallback not tested live |
 | 52 | Memo and rule text are data, never instructions | PS §7.4 | C | compiler.ts | done (#6): the parser is deterministic; the AI fallback sees one subject phrase, is told it is data, and only a table keyword is accepted |
-| 53 | Numbers may exceed 32 bits | RL §1.4 | all | no bitwise ops | done: no bitwise ops on numbers in src/ (grep, part-a/night) |
-| 54 | Night 0 replay passes, including the ooo wave | PS §14 | C | scripts/replay.mjs | done (#2, #6, part-a/night): `npm run replay` passes 40/40 checks against `wrangler dev` |
-| 55 | Public HTTPS URL, no tunnels; up and unchanged until 14 Dec 10 PM | PS §12, RB §3.1 | A | deploy | |
+| 53 | Numbers may exceed 32 bits | RL §1.4 | all | no bitwise ops | done: no bitwise ops on numbers in src/ (grep, #8) |
+| 54 | Night 0 replay passes, including the ooo wave | PS §14 | C | scripts/replay.mjs | done (#2, #6, #8): `npm run replay` passes 40/40 checks against `wrangler dev` |
+| 55 | Public HTTPS URL, no tunnels; up and unchanged until 14 Dec 10 PM | PS §12, RB §3.1 | A | deploy | partial (#8): live at https://ruet-hackathon-curl-marx.pratikdevofficial1.workers.dev, `npm run replay` passes 40/40 there; "unchanged until 14 Dec 10 PM" holds only if nothing is pushed to `main` after the deadline |
 | 56 | Repo, commit hash, README with AI tools and credits, video | PS §13, RB §3.1, §4.1 | C | README.md | partial: README Part B (#5) and Part C (#6) sections done; Part A section, shared setup/credits and the video not started |

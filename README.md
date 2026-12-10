@@ -2,6 +2,8 @@
 
 Fraud decision service for the Night Watch problem, built with Hono and TypeScript on Cloudflare Workers.
 
+**Live service:** https://ruet-hackathon-curl-marx.pratikdevofficial1.workers.dev (`GET /health`, `POST /decide`). Check it with `npm run replay -- --url <that URL>`, which replays Night 0 against it.
+
 ## Part A: server, validation and the night
 
 Part A is the server. It receives every event over HTTP, rejects invalid ones, and hands each valid event to the Durable Object that owns its night. That object will put the night's events back in order, keep the ledger and run the decision pipeline (in progress). Facts and rules come from Part B.
