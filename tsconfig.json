@@ -8,6 +8,7 @@
     "verbatimModuleSyntax": true,
     "erasableSyntaxOnly": true,
     "skipLibCheck": true,
-    "types": ["./worker-configuration.d.ts", "node"]
-  }
+    "types": ["./worker-configuration.d.ts"]
+  },
+  "include": ["src"]
 }
